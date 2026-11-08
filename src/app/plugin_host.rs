@@ -1624,6 +1624,9 @@ impl<'a> HostSession<'a> {
             | TableOperation::LayoutDelete { .. }
             | TableOperation::LayoutSetCurrent { .. }
             | TableOperation::LayoutSetPage { .. }) => self.layout_operation(other),
+            TableOperation::CustomPropertiesSet { properties } => {
+                self.custom_properties_set(properties)
+            }
             other => self.style_operation(other),
         }
     }
@@ -2340,6 +2343,40 @@ impl<'a> HostSession<'a> {
             }
             _ => Err("unsupported table operation".to_owned()),
         }
+    }
+
+    /// `TableOperation::CustomPropertiesSet`: the DWGPROPS OK path for a plugin.
+    fn custom_properties_set(&mut self, properties: Vec<(String, String)>) -> Result<Handle, String> {
+        let mut seen = std::collections::HashSet::new();
+        for (name, _) in &properties {
+            let key = name.trim().to_lowercase();
+            if key.is_empty() {
+                return Err("a custom property needs a name".to_owned());
+            }
+            if !seen.insert(key) {
+                return Err(format!("the custom property {} is given twice", name.trim()));
+            }
+        }
+        let mut list = self.document().summary_info.custom_properties.clone();
+        for (name, value) in properties {
+            let key = name.trim().to_lowercase();
+            match list.iter_mut().find(|(n, _)| n.trim().to_lowercase() == key) {
+                Some(entry) => entry.1 = value,
+                None => list.push((name.trim().to_owned(), value)),
+            }
+        }
+        if list == self.document().summary_info.custom_properties {
+            return Ok(Handle::NULL);
+        }
+        self.push_undo("Drawing properties");
+        self.app.tabs[self.tab].scene.document.summary_info.custom_properties = list;
+        // Fields showing a custom property read it again (DWGPROPS OK does the same).
+        let hosts = crate::entities::field::acvar_hosts(&self.app.tabs[self.tab].scene.document);
+        if !hosts.is_empty() {
+            self.app.tabs[self.tab].scene.update_fields(32, Some(&hosts));
+        }
+        self.finish_layout_change();
+        Ok(Handle::NULL)
     }
 
     fn finish_layout_change(&mut self) {

@@ -314,6 +314,11 @@ pub enum TableOperation {
         rotation: Option<u16>,
         scale: Option<[f64; 2]>,
     },
+    /// Set the drawing's custom properties (DWGPROPS, Custom): each pair
+    /// replaces the value of the property with that name (matched trimmed,
+    /// ignoring case) or is appended. One undo step; nothing changes when the
+    /// values are already there. Names must be non-empty and distinct.
+    CustomPropertiesSet { properties: Vec<(String, String)> },
 }
 
 /// The style tables `TableOperation` can rename, delete or make current.

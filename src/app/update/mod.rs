@@ -125,6 +125,8 @@ fn reorder_insertion_index(from: usize, to: usize, after: bool, len: usize) -> O
 
 #[cfg(test)]
 mod block_ops_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod custom_props_tests;
 pub(super) mod blocks_palette;
 mod command;
 pub(crate) mod context_menu;
