@@ -2434,6 +2434,7 @@ where
     let total_started = iced_core::time::Instant::now();
     doc.version = writable_version(version);
     list_layout_viewports(&mut doc);
+    portable_plot_style_names(&mut doc);
     let styles_started = iced_core::time::Instant::now();
     sync_current_styles_on_save(&mut doc);
     let styles_ms = styles_started.elapsed().as_secs_f64() * 1000.0;
@@ -2882,6 +2883,7 @@ pub fn prepare_document_for_save(mut doc: Document, version: document::DxfVersio
         crate::entities::layout_sheet::ensure_layout_sheet_viewport(&mut doc, &layout);
     }
     list_layout_viewports(&mut doc);
+    portable_plot_style_names(&mut doc);
     let styles_started = perf.then(iced_core::time::Instant::now);
     sync_current_styles_on_save(&mut doc);
     let styles_ms = crate::perf::elapsed_ms(styles_started);
@@ -2936,6 +2938,45 @@ pub fn prepare_document_for_save(mut doc: Document, version: document::DxfVersio
         );
     }
     doc
+}
+
+/// The plot style table this application ships as its own default
+/// (`ocad.ctb`) exists only here; other CAD programs cannot find it and refuse
+/// to plot a layout that names it. The saved copy names the stock colour table
+/// instead (the shipped table maps every colour to itself, like that one).
+/// Every other name is kept as it was read or chosen.
+fn portable_plot_style_name(name: &str) -> Option<&'static str> {
+    name.trim()
+        .eq_ignore_ascii_case(crate::io::plot_style::DEFAULT_PLOT_STYLE)
+        .then_some("acad.ctb")
+}
+
+fn portable_plot_style_names(doc: &mut Document) {
+    use document::objects::ObjectType;
+    for object in doc.objects.values_mut() {
+        match object {
+            ObjectType::Layout(layout) => {
+                if let Some(stock) = portable_plot_style_name(&layout.plot_style_sheet) {
+                    layout.plot_style_sheet = stock.to_string();
+                }
+                if let Some(codes) = layout.raw_plot_settings_codes.as_mut() {
+                    for (code, value) in codes.iter_mut() {
+                        if *code == 7 {
+                            if let Some(stock) = portable_plot_style_name(value) {
+                                *value = stock.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+            ObjectType::PlotSettings(settings) => {
+                if let Some(stock) = portable_plot_style_name(&settings.current_style_sheet) {
+                    settings.current_style_sheet = stock.to_string();
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A layout lists its viewports, and a viewport missing from that list opens
@@ -3962,6 +4003,49 @@ mod prepare_save_tests {
     use document::entities::{Dimension, DimensionLinear};
     use document::tables::TextStyle;
     use document::types::Vector3;
+
+    fn layout_style_names(doc: &Document) -> Vec<String> {
+        doc.objects
+            .values()
+            .filter_map(|object| match object {
+                document::objects::ObjectType::Layout(layout) => {
+                    Some(layout.plot_style_sheet.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn saved_layout_never_names_the_apps_own_plot_style_table() {
+        let mut doc = Document::new();
+        for object in doc.objects.values_mut() {
+            if let document::objects::ObjectType::Layout(layout) = object {
+                layout.plot_style_sheet = "OCAD.ctb".into();
+            }
+        }
+        assert!(!layout_style_names(&doc).is_empty(), "document has layouts");
+        let saved = prepare_document_for_save(doc, document::DxfVersion::AC1032);
+        for name in layout_style_names(&saved) {
+            assert_eq!(name, "acad.ctb");
+        }
+    }
+
+    #[test]
+    fn saved_layout_keeps_other_plot_style_names() {
+        let mut doc = Document::new();
+        for object in doc.objects.values_mut() {
+            if let document::objects::ObjectType::Layout(layout) = object {
+                layout.plot_style_sheet = "Office Pens.ctb".into();
+            }
+        }
+        let saved = prepare_document_for_save(doc, document::DxfVersion::AC1032);
+        assert!(!layout_style_names(&saved).is_empty());
+        for name in layout_style_names(&saved) {
+            assert_eq!(name, "Office Pens.ctb");
+        }
+    }
+
 
     #[test]
     fn save_batch_preserves_captured_contents_and_matches_eager_writer_output() {
