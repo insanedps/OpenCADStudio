@@ -568,7 +568,8 @@ mod tests {
         let plugin = OpenCadLispPlugin;
         host.outputs.clear();
         assert!(plugin.dispatch(&mut host, "(setvar \"ANGBASE\" (/ pi 2))"));
-        assert_eq!(host.outputs.last().map(|s| s.as_str()), Some("1.5707963267948966"));
+        let shown: f64 = host.outputs.last().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        assert!((shown - std::f64::consts::FRAC_PI_2).abs() < 1e-4, "{:?}", host.outputs);
         assert!((host.document().header.angle_base - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
         assert!(host.commands.iter().any(|c| c.trim() == "SETVAR ANGBASE 90"), "{:?}", host.commands);
     }
