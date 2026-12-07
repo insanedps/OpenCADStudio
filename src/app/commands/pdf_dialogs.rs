@@ -1871,9 +1871,12 @@ mod import_window_tests {
         let task = app.update(Message::PdfDialog(PdfDialogMsg::ImportPage(1)));
         app.drive_headless_task(task).expect("the preview task");
         assert!(has(&app, 1));
-        // Back on page 1: cached, nothing to render.
+        // Back on page 1: cached, nothing to render. (`update` always
+        // batches other work, so ask the preview request itself.)
         let task = app.update(Message::PdfDialog(PdfDialogMsg::ImportPage(0)));
-        assert!(iced_runtime::task::into_stream(task).is_none());
+        app.drive_headless_task(task).expect("the page change");
+        assert!(has(&app, 0));
+        assert!(iced_runtime::task::into_stream(app.request_sharp_preview()).is_none());
     }
 
     /// A reader that panics gives an error, no window opens, and the next
