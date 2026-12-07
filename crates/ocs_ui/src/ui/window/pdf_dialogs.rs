@@ -1868,6 +1868,13 @@ pub struct PdfImportFileState {
     pub settings: PdfImportSettings,
 }
 
+/// The image the large preview shows for the chosen page: the sharp one once
+/// it is rendered, otherwise none (the window shows a placeholder; the card
+/// thumbnail is too small to be shown enlarged).
+pub fn preview_image(state: &PdfImportFileState) -> Option<image::Handle> {
+    state.sharp.get(state.selected).cloned()
+}
+
 /// What the Import PDF window's read of a file found.
 #[derive(Debug)]
 pub enum PdfImportFileRead {
@@ -1942,15 +1949,19 @@ pub fn view_import_file<'a>(
 
     // One page at a time: a large preview with previous / next.
     let count = state.pages.len();
-    // The sharp image once it is ready, the small thumbnail until then.
-    let preview: Element<'a, Message> = match state
-        .sharp
-        .get(state.selected)
-        .cloned()
-        .or_else(|| state.pages.get(state.selected).and_then(|p| p.image.clone()))
-    {
+    // The sharp image once it is ready. The small thumbnail is never shown
+    // enlarged: until the sharp image arrives the box keeps its size and
+    // shows a placeholder.
+    let preview: Element<'a, Message> = match preview_image(state) {
         Some(handle) => image(handle).width(Fill).height(Fill).into(),
-        None => Space::new().width(Fill).height(Fill).into(),
+        None => container(
+            text(t!("Rendering preview..."))
+                .size(12)
+                .color(iced::Color::from_rgb8(0x77, 0x77, 0x77)),
+        )
+        .center_x(Fill)
+        .center_y(Fill)
+        .into(),
     };
     let step = |icon: Element<'a, Message>, to: Option<usize>| {
         button(icon)
@@ -3735,5 +3746,69 @@ mod attach_auto_tests {
         assert!(sharp.accept("a.pdf", 2, 2, None));
         assert!(sharp.get(2).is_none());
         assert!(!sharp.want(2));
+    }
+
+    fn import_state(selected: usize, sharp: SharpPreviews) -> PdfImportFileState {
+        PdfImportFileState {
+            path: "a.pdf".into(),
+            pages: (0..2)
+                .map(|n| PageThumb {
+                    label: (n + 1).to_string(),
+                    image: Some(pixel()),
+                })
+                .collect(),
+            page_sizes: vec!["100 x 100 mm".into(); 2],
+            selected,
+            sharp,
+            page_text: (selected + 1).to_string(),
+            insert_on_screen: false,
+            scale: "1".into(),
+            rotation: RotationChoice::ALL[0],
+            page_size: String::new(),
+            settings: crate::modules::insert::pdf_import::import_settings(),
+        }
+    }
+
+    /// Whether the drawn window shows the placeholder text.
+    fn shows_placeholder(state: &PdfImportFileState) -> bool {
+        let _lock = crate::ui::headless_ui_lock();
+        let mut ui = iced_test::simulator::Simulator::with_size(
+            iced::Settings::default(),
+            (1100.0, 700.0),
+            view_import_file(state, crate::ui::modal::ModalSizing::FILL),
+        );
+        ui.find("Rendering preview...").is_ok()
+    }
+
+    #[test]
+    fn a_page_without_a_sharp_image_shows_the_placeholder_not_the_thumbnail() {
+        let mut sharp = SharpPreviews::new("a.pdf");
+        assert!(sharp.want(0));
+        // The thumbnail of page 0 exists, but is never the large preview.
+        let state = import_state(0, sharp);
+        assert!(state.pages[0].image.is_some());
+        assert!(preview_image(&state).is_none());
+        assert!(shows_placeholder(&state));
+    }
+
+    #[test]
+    fn a_page_with_its_sharp_image_shows_it() {
+        let mut sharp = SharpPreviews::new("a.pdf");
+        assert!(sharp.want(1));
+        assert!(sharp.accept("a.pdf", 1, 1, Some(pixel())));
+        let state = import_state(1, sharp);
+        assert!(preview_image(&state).is_some());
+        assert!(!shows_placeholder(&state));
+    }
+
+    #[test]
+    fn the_placeholder_follows_the_chosen_page() {
+        // Page 0 is sharp; page 1 is chosen and has no sharp image yet.
+        let mut sharp = SharpPreviews::new("a.pdf");
+        assert!(sharp.want(0));
+        assert!(sharp.accept("a.pdf", 0, 0, Some(pixel())));
+        let state = import_state(1, sharp);
+        assert!(preview_image(&state).is_none());
+        assert!(shows_placeholder(&state));
     }
 }
