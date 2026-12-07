@@ -5961,8 +5961,17 @@ impl CadBridge for OpenCadRustBridge {
                 }
             }
             let made_in_command = candidates.len();
+            let reach = points.and_then(points_box);
             let _ = with_host(|host| {
                 for ent in canvas_entities(host.document()) {
+                    // Window, crossing, polygon and fence picks only keep entities that reach the
+                    // box of the given points: skip the rest before building their DXF list,
+                    // which is the slow part on a large drawing.
+                    if let (Some(r), Some(b)) = (reach, exact_box(ent)) {
+                        if !boxes_meet(r, b) {
+                            continue;
+                        }
+                    }
                     // An entity made in this command can be both pending and in the document.
                     if candidates.iter().any(|(h, _)| *h == ent.common().handle.value()) {
                         continue;
@@ -8362,6 +8371,49 @@ struct AttribChain {
 /// Entities that belong to model space or a paper-space layout. `Document::entities()` also
 /// returns the geometry stored inside block definitions, which a drawing scan (ssget "X",
 /// entnext, entlast) must not see. An entity with no owner (handle 0) counts as drawn.
+/// The 2D box around the points of a spatial ssget (two or more points), or `None`.
+fn points_box(pts: &[[f64; 3]]) -> Option<([f64; 2], [f64; 2])> {
+    if pts.len() < 2 {
+        return None;
+    }
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for p in pts {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    Some((lo, hi))
+}
+
+/// A 2D box that surely holds the whole entity, for the types whose box is exact or larger
+/// (a polyline only without bulges, since its box ignores the arcs); `None` for the rest.
+fn exact_box(ent: &EntityType) -> Option<([f64; 2], [f64; 2])> {
+    let ok = match ent {
+        EntityType::Line(_) | EntityType::Arc(_) | EntityType::Circle(_) | EntityType::Point(_) | EntityType::Spline(_) => true,
+        EntityType::LwPolyline(p) => p.vertices.iter().all(|v| v.bulge == 0.0),
+        _ => false,
+    };
+    if !ok {
+        return None;
+    }
+    let b = ent.as_entity().bounding_box();
+    let v = [b.min.x, b.min.y, b.max.x, b.max.y];
+    if v.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
+    Some(([v[0], v[1]], [v[2], v[3]]))
+}
+
+/// True when two boxes overlap or touch, with a small tolerance.
+fn boxes_meet(a: ([f64; 2], [f64; 2]), b: ([f64; 2], [f64; 2])) -> bool {
+    (0..2).all(|k| {
+        let tol = 1e-9 * (1.0 + a.0[k].abs().max(a.1[k].abs()).max(b.0[k].abs()).max(b.1[k].abs()));
+        b.1[k] >= a.0[k] - tol && b.0[k] <= a.1[k] + tol
+    })
+}
+
 fn canvas_entities(doc: &CadDocument) -> Vec<&EntityType> {
     let layouts: std::collections::HashSet<u64> = doc
         .block_records
