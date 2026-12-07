@@ -383,6 +383,52 @@ pub fn send_host_keepalive() {
     }
 }
 
+/// How often a long evaluation tells the host it is still alive. The host's blocking call waits 30 s
+/// and renews that deadline on every plugin request, so a few seconds is plenty.
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Lets a keepalive through at most once per interval. One per waiting loop or scan: the clock
+/// starts when it is made, so a quick evaluation never sends anything.
+struct KeepaliveThrottle {
+    last: std::time::Instant,
+}
+
+impl KeepaliveThrottle {
+    fn new() -> Self {
+        Self { last: std::time::Instant::now() }
+    }
+
+    /// True when `interval` has passed since the throttle was made or last returned true.
+    fn due(&mut self, interval: Duration) -> bool {
+        let now = std::time::Instant::now();
+        if now.duration_since(self.last) < interval {
+            return false;
+        }
+        self.last = now;
+        true
+    }
+
+    /// For the loops that wait for a LISP evaluation: one `send_host_keepalive` per interval.
+    /// A no-op in unit tests, where the global sender belongs to the test that sets it.
+    fn tick(&mut self) {
+        if self.due(KEEPALIVE_INTERVAL) {
+            #[cfg(not(test))]
+            send_host_keepalive();
+        }
+    }
+
+    /// Like `tick`, for code that already runs inside `with_host` (a long scan): it only uses
+    /// the sender that is already set and never asks the host for one.
+    fn tick_in_host(&mut self) {
+        if self.due(KEEPALIVE_INTERVAL) {
+            #[cfg(not(test))]
+            if let Some(sender) = crate::context::get_global_sender() {
+                let _ = sender.request(ocs_plugin_api::ipc::protocol::PluginRequest::GetTabId);
+            }
+        }
+    }
+}
+
 /// Push non-empty output lines to the active host IPC sender when available.
 fn try_push_interactive_output(msg: &str) -> bool {
     let Some(sender) = crate::context::get_global_sender() else {
@@ -5962,22 +6008,35 @@ impl CadBridge for OpenCadRustBridge {
             }
             let made_in_command = candidates.len();
             let reach = points.and_then(points_box);
-            // A filter without -4 operators is an AND of its items: its layer items (8) can be
-            // checked on the layer name alone, before building the DXF list.
-            let layer_items: Vec<(i16, DxfValue)> = match filter {
-                Some(f) if !f.iter().any(|(c, _)| *c == -4) => {
-                    f.iter().filter(|(c, _)| *c == 8).cloned().collect()
-                }
-                _ => Vec::new(),
-            };
+            // The whole filter is tried first on the type, layer and layout alone: an entity it
+            // surely rejects never gets its DXF list built, which is the slow part on a large
+            // drawing. A filter that cannot reject early keeps every entity for the exact test.
+            let early_filter = filter.filter(|f| !f.is_empty());
+            let mut keepalive = KeepaliveThrottle::new();
+            let mut scanned = 0usize;
+            let mut skipped_any = false;
+            let mut seen: std::collections::HashSet<u64> = candidates.iter().map(|(h, _)| *h).collect();
             let _ = with_host(|host| {
+                let mut early_cache: std::collections::HashMap<(&str, &str, u64), bool> =
+                    std::collections::HashMap::new();
                 for ent in canvas_entities(host.document()) {
-                    if !layer_items.is_empty() {
-                        let lay = [(8, DxfValue::Str(ent.common().layer.clone()))];
-                        if !layer_items
-                            .iter()
-                            .all(|it| lisp_cad::eval_dxf_filter(&lay, std::slice::from_ref(it)))
-                        {
+                    scanned += 1;
+                    if scanned % 256 == 0 {
+                        keepalive.tick_in_host();
+                    }
+                    if let Some(f) = early_filter {
+                        // The answer depends only on the type, the layer and the layout (its
+                        // owner block), and a drawing has few of those: work it out once each.
+                        let reject = match quick_type_name(ent) {
+                            Some(name) => *early_cache
+                                .entry((name, ent.common().layer.as_str(), ent.common().owner_handle.value()))
+                                .or_insert_with(|| filter_rejects_early(ent, &layouts, f)),
+                            None => false,
+                        };
+                        if reject {
+                            // Counted as scanned, as when its list was built and then rejected.
+                            skipped_any = true;
+                            seen.insert(ent.common().handle.value());
                             continue;
                         }
                     }
@@ -5990,7 +6049,7 @@ impl CadBridge for OpenCadRustBridge {
                         }
                     }
                     // An entity made in this command can be both pending and in the document.
-                    if candidates.iter().any(|(h, _)| *h == ent.common().handle.value()) {
+                    if !seen.insert(ent.common().handle.value()) {
                         continue;
                     }
                     let mut elist = entity_list(ent, &layouts);
@@ -6004,7 +6063,7 @@ impl CadBridge for OpenCadRustBridge {
             // newest entity first; routines that number or process in order rely on it.
             candidates[made_in_command..].reverse();
 
-            if candidates.is_empty() && (points.is_none() || points.unwrap().is_empty()) {
+            if candidates.is_empty() && !skipped_any && (points.is_none() || points.unwrap().is_empty()) {
                 let _ = with_host(|host| {
                     for h in host.selection() {
                         if let Some(ent) = host.document().get_entity(h) {
@@ -6016,6 +6075,8 @@ impl CadBridge for OpenCadRustBridge {
         }
 
         let mut matches = Vec::new();
+        // The handles already in `matches`: a list search per candidate is quadratic on a large selection.
+        let mut matched: std::collections::HashSet<u64> = std::collections::HashSet::new();
         for (handle, elist) in candidates {
             // 1. Locked layer check
             if reject_locked {
@@ -6058,7 +6119,7 @@ impl CadBridge for OpenCadRustBridge {
                 }
             }
 
-            if allow_duplicates || !matches.contains(&handle) {
+            if allow_duplicates || matched.insert(handle) {
                 matches.push(handle);
             }
 
@@ -8606,7 +8667,73 @@ fn add_filter_xdata(elist: &mut Vec<(i16, DxfValue)>, host: &dyn HostApi, ent: &
     }
 }
 
+/// How many entity lists `entity_list` built on this thread (tests only).
+#[cfg(test)]
+thread_local! {
+    static ENTITY_LISTS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests only: turns the early filter off on this thread, to compare with the exact path.
+#[cfg(test)]
+thread_local! {
+    static EARLY_FILTER_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The DXF name `entity_to_dxf` gives the entity as its one group 0, for the types whose list
+/// also has exactly one layer group (8) and no paper-space or layout group of its own; `None` for
+/// the rest (attributes and block ends, whose lists carry other groups of those codes).
+fn quick_type_name(ent: &EntityType) -> Option<&'static str> {
+    Some(match ent {
+        EntityType::Line(_) => "LINE",
+        EntityType::Circle(_) => "CIRCLE",
+        EntityType::Point(_) => "POINT",
+        EntityType::Arc(_) => "ARC",
+        EntityType::LwPolyline(_) => "LWPOLYLINE",
+        EntityType::Text(_) => "TEXT",
+        EntityType::MText(_) => "MTEXT",
+        EntityType::Solid(_) => "SOLID",
+        EntityType::Insert(_) => "INSERT",
+        EntityType::Spline(_) => "SPLINE",
+        EntityType::Ellipse(_) => "ELLIPSE",
+        EntityType::Hatch(_) => "HATCH",
+        EntityType::Ray(_) => "RAY",
+        EntityType::XLine(_) => "XLINE",
+        EntityType::Face3D(_) => "3DFACE",
+        EntityType::Leader(_) => "LEADER",
+        EntityType::Polyline2D(_) | EntityType::Polyline3D(_) => "POLYLINE",
+        EntityType::Wipeout(_) => "WIPEOUT",
+        EntityType::MultiLeader(_) => "MULTILEADER",
+        _ => return None,
+    })
+}
+
+/// Whether the filter surely rejects `ent`, decided from the groups that need no DXF list: the
+/// type (0), the layer (8), paper space (67) and the layout (410). Any other group counts as
+/// unknown, so the entity is kept for the exact filter unless the whole filter is False
+/// whatever those other groups hold. It never rejects what `eval_dxf_filter` would accept.
+fn filter_rejects_early(
+    ent: &EntityType,
+    layouts: &entity_header::Layouts,
+    filter: &[(i16, DxfValue)],
+) -> bool {
+    #[cfg(test)]
+    if EARLY_FILTER_OFF.with(|c| c.get()) {
+        return false;
+    }
+    let Some(name) = quick_type_name(ent) else {
+        return false;
+    };
+    let mut known = vec![
+        (0, DxfValue::Str(name.to_string())),
+        (8, DxfValue::Str(ent.common().layer.clone())),
+    ];
+    known.extend(entity_header::space_groups(ent, layouts));
+    lisp_cad::eval_dxf_filter_known(&known, &[0, 8, 67, 410], filter) == Some(false)
+}
+
 fn entity_list(ent: &EntityType, layouts: &entity_header::Layouts) -> Vec<(i16, DxfValue)> {
+    #[cfg(test)]
+    ENTITY_LISTS_BUILT.with(|c| c.set(c.get() + 1));
     let mut list = entity_to_dxf(ent);
     entity_header::add(&mut list, ent, layouts);
     list
@@ -9023,9 +9150,11 @@ pub fn eval_lisp_expr(expr: &str, host: &mut dyn HostApi) -> bool {
     };
     let _ = get_task_tx().send(task);
 
+    let mut keepalive = KeepaliveThrottle::new();
     loop {
         // Block on the worker channel (wakes at once on a host call) instead of polling with sleeps:
         // each host call used to wait for the next 1 ms poll, which made every entget/entmod cost ~1.5 ms.
+        keepalive.tick();
         match worker_rx.recv_timeout(Duration::from_millis(1)) {
             Ok(WorkerMsg::HostCall(mut task)) => {
                 task(host);
@@ -9093,9 +9222,11 @@ fn eval_lisp_str_headless_impl(code: &str, unspanned: bool) -> Result<Option<Str
 
     let mut fallback_host = crate::context::DebugHost::new(crate::context::get_global_sender());
 
+    let mut keepalive = KeepaliveThrottle::new();
     loop {
         // Block on the worker channel (wakes at once on a host call) instead of polling with sleeps:
         // each host call used to wait for the next 1 ms poll, which made every entget/entmod cost ~1.5 ms.
+        keepalive.tick();
         match worker_rx.recv_timeout(Duration::from_millis(1)) {
             Ok(WorkerMsg::HostCall(mut task)) => {
                 if with_host(|h| task(h)).is_err() {
@@ -9634,9 +9765,11 @@ pub fn load_lisp_file_headless(path: &Path) -> Result<(), String> {
 
     let mut fallback_host = crate::context::DebugHost::new(crate::context::get_global_sender());
 
+    let mut keepalive = KeepaliveThrottle::new();
     loop {
         // Block on the worker channel (wakes at once on a host call) instead of polling with sleeps:
         // each host call used to wait for the next 1 ms poll, which made every entget/entmod cost ~1.5 ms.
+        keepalive.tick();
         match worker_rx.recv_timeout(Duration::from_millis(1)) {
             Ok(WorkerMsg::HostCall(mut task)) => {
                 if with_host(|h| task(h)).is_err() {
@@ -9685,6 +9818,14 @@ pub(crate) fn read_lsp_text(path: &Path) -> std::io::Result<String> {
 }
 
 fn resolve_lisp_script_path(filename: &str) -> Option<PathBuf> {
+    // A leading `~` is the home folder (Startup Scripts, APPLOAD and `(load "~/x.lsp")`).
+    let expanded;
+    let filename = if filename.starts_with('~') {
+        expanded = crate::paths::expand_home(filename).to_string_lossy().into_owned();
+        expanded.as_str()
+    } else {
+        filename
+    };
     let direct = Path::new(filename);
     if direct.is_file() {
         return Some(direct.to_path_buf());
@@ -9717,6 +9858,11 @@ fn resolve_lisp_script_path(filename: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+pub(crate) fn resolve_lisp_script_path_for_test(filename: &str) -> Option<PathBuf> {
+    resolve_lisp_script_path(filename)
 }
 
 /// Load an OpenCAD LISP `.lsp` file into the pure Rust environment
@@ -9771,9 +9917,11 @@ pub fn load_lisp_file(path_str: &str, host: &mut dyn HostApi) -> bool {
     };
     let _ = get_task_tx().send(task);
 
+    let mut keepalive = KeepaliveThrottle::new();
     loop {
         // Block on the worker channel (wakes at once on a host call) instead of polling with sleeps:
         // each host call used to wait for the next 1 ms poll, which made every entget/entmod cost ~1.5 ms.
+        keepalive.tick();
         match worker_rx.recv_timeout(Duration::from_millis(1)) {
             Ok(WorkerMsg::HostCall(mut task)) => {
                 task(host);
@@ -11777,6 +11925,8 @@ mod tests {
 
     #[test]
     fn test_send_host_keepalive_dispatches_get_tab_id() {
+        // The global sender is shared: the tests that set it take turns.
+        let _guard = crate::paths::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use std::sync::atomic::{AtomicUsize, Ordering};
         use ocs_plugin_api::host::{PluginRequestSender, PluginRequestError};
         use ocs_plugin_api::ipc::protocol::{PluginRequest, PluginResponse};
@@ -11806,6 +11956,62 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
         crate::context::set_global_sender(None);
+    }
+
+    #[test]
+    fn keepalive_throttle_sends_at_most_one_request_per_interval() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use ocs_plugin_api::host::{PluginRequestSender, PluginRequestError};
+        use ocs_plugin_api::ipc::protocol::{PluginRequest, PluginResponse};
+
+        struct MockSender {
+            calls: Arc<AtomicUsize>,
+        }
+        impl PluginRequestSender for MockSender {
+            fn request(&self, req: PluginRequest) -> Result<PluginResponse, PluginRequestError> {
+                if matches!(req, PluginRequest::GetTabId) {
+                    self.calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(PluginResponse::TabId(42))
+                } else {
+                    Err(PluginRequestError("unexpected request".into()))
+                }
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let sender = MockSender { calls: calls.clone() };
+        // What a waiting loop does on every pass: ask the throttle, send when it says so.
+        let pass = |throttle: &mut KeepaliveThrottle, interval: Duration| {
+            if throttle.due(interval) {
+                let _ = sender.request(PluginRequest::GetTabId);
+            }
+        };
+
+        // A long interval: a million passes right after the start send nothing.
+        let mut slow = KeepaliveThrottle::new();
+        for _ in 0..1_000_000 {
+            pass(&mut slow, Duration::from_secs(3600));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "the clock starts when the throttle is made");
+
+        // A short interval: one request per interval however many passes there are.
+        let interval = Duration::from_millis(60);
+        let mut fast = KeepaliveThrottle::new();
+        for _ in 0..1000 {
+            pass(&mut fast, interval);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        std::thread::sleep(interval + Duration::from_millis(20));
+        for _ in 0..1000 {
+            pass(&mut fast, interval);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        std::thread::sleep(interval + Duration::from_millis(20));
+        for _ in 0..1000 {
+            pass(&mut fast, interval);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(KEEPALIVE_INTERVAL, Duration::from_secs(2));
     }
 
     #[test]
@@ -13564,5 +13770,268 @@ NEGF=empty"))
             }
             other => panic!("Expected UpdateValues, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod ssget_early_filter_tests {
+    use super::*;
+    use ocs_plugin_api::host::codec::entities::{Arc as CadArc, Ellipse, Polyline2D, Text};
+    use ocs_plugin_api::host::Handle;
+
+    /// The filter of a real selection routine: lines, arcs, open or closed-free light polylines,
+    /// polylines, partial ellipses, in model space, not on one layer.
+    const CHAIN_FILTER: &str = r#"'((-4 . "<OR") (0 . "LINE,ARC") (-4 . "<AND") (0 . "LWPOLYLINE,SPLINE") (-4 . "<NOT") (-4 . "&=") (70 . 1) (-4 . "NOT>") (-4 . "AND>") (-4 . "<AND") (0 . "POLYLINE") (-4 . "<NOT") (-4 . "&") (70 . 89) (-4 . "NOT>") (-4 . "AND>") (-4 . "<AND") (0 . "ELLIPSE") (-4 . "<OR") (-4 . "<>") (41 . 0.0) (-4 . "<>") (42 . 6.283185307179586) (-4 . "OR>") (-4 . "AND>") (-4 . "OR>") (410 . "Model") (-4 . "<NOT") (-4 . "<OR") (8 . "FrozenLayer") (-4 . "OR>") (-4 . "NOT>"))"#;
+
+    fn chain_filter_dxf() -> Vec<(i16, DxfValue)> {
+        let s = |t: &str| DxfValue::Str(t.to_string());
+        let mut f: Vec<(i16, DxfValue)> = Vec::new();
+        for (c, v) in [
+            (-4, "<OR"), (0, "LINE,ARC"), (-4, "<AND"), (0, "LWPOLYLINE,SPLINE"), (-4, "<NOT"), (-4, "&="),
+        ] {
+            f.push((c, s(v)));
+        }
+        f.push((70, DxfValue::Int(1)));
+        for (c, v) in [(-4, "NOT>"), (-4, "AND>"), (-4, "<AND"), (0, "POLYLINE"), (-4, "<NOT"), (-4, "&")] {
+            f.push((c, s(v)));
+        }
+        f.push((70, DxfValue::Int(89)));
+        for (c, v) in [(-4, "NOT>"), (-4, "AND>"), (-4, "<AND"), (0, "ELLIPSE"), (-4, "<OR"), (-4, "<>")] {
+            f.push((c, s(v)));
+        }
+        f.push((41, DxfValue::Real(0.0)));
+        f.push((-4, s("<>")));
+        f.push((42, DxfValue::Real(6.283185307179586)));
+        for (c, v) in [(-4, "OR>"), (-4, "AND>"), (-4, "OR>")] {
+            f.push((c, s(v)));
+        }
+        f.push((410, s("Model")));
+        for (c, v) in [(-4, "<NOT"), (-4, "<OR"), (8, "FrozenLayer"), (-4, "OR>"), (-4, "NOT>")] {
+            f.push((c, s(v)));
+        }
+        f
+    }
+
+    fn lw(closed: bool, layer: &str, owner: u64, x: f64) -> EntityType {
+        let mut p = LwPolyline::new();
+        p.vertices = vec![LwVertex::from_coords(x, 0.0), LwVertex::from_coords(x + 1.0, 1.0), LwVertex::from_coords(x + 2.0, 0.0)];
+        p.is_closed = closed;
+        p.common.layer = layer.to_string();
+        p.common.owner_handle = Handle::new(owner);
+        EntityType::LwPolyline(p)
+    }
+
+    /// `n` of every kind: lines, arcs, open and closed light polylines, circles, texts, polylines
+    /// and ellipses (whole and partial), on layer "0" and on "FrozenLayer", plus lines in a layout.
+    fn synthetic_drawing(host: &mut crate::context::DebugHost, n: usize) {
+        // The document's own paper-space block holds the layout's entities.
+        let paper = host
+            .document()
+            .block_records
+            .iter()
+            .find(|r| r.is_paper_space() && r.is_layout())
+            .map(|r| r.handle.value())
+            .expect("a default paper-space layout");
+        for i in 0..n {
+            let x = i as f64 * 3.0;
+            for layer in ["0", "FrozenLayer"] {
+                let mut l = Line::new();
+                l.end = Vector3::new(x + 1.0, 1.0, 0.0);
+                l.common.layer = layer.to_string();
+                host.add_entity(EntityType::Line(l));
+                let mut a = CadArc::new();
+                a.radius = 1.0 + x;
+                a.common.layer = layer.to_string();
+                host.add_entity(EntityType::Arc(a));
+                host.add_entity(lw(false, layer, 0, x));
+                host.add_entity(lw(true, layer, 0, x));
+                let mut c = Circle::new();
+                c.common.layer = layer.to_string();
+                host.add_entity(EntityType::Circle(c));
+                let mut t = Text::new();
+                t.value = "T".into();
+                t.common.layer = layer.to_string();
+                host.add_entity(EntityType::Text(t));
+                let mut e = Ellipse::new();
+                e.common.layer = layer.to_string();
+                host.add_entity(EntityType::Ellipse(e.clone()));
+                e.start_parameter = 0.5;
+                host.add_entity(EntityType::Ellipse(e));
+                let mut p = Polyline2D::new();
+                p.common.layer = layer.to_string();
+                host.add_entity(EntityType::Polyline2D(p));
+            }
+            let mut l = Line::new();
+            l.common.owner_handle = Handle::new(paper);
+            host.add_entity(EntityType::Line(l));
+            host.add_entity(lw(false, "0", paper, x));
+        }
+    }
+
+    fn built() -> usize {
+        ENTITY_LISTS_BUILT.with(|c| c.get())
+    }
+
+    /// A quoted LISP association list as a DXF filter.
+    fn parse_filter(text: &str) -> Vec<(i16, DxfValue)> {
+        // Only parsed: a CAD environment would reset state the other tests share.
+        let value = lisp_core::parser::parse_one(text.trim_start_matches('\'')).expect("the filter parses");
+        lisp_cad::lisp_to_dxf(&value).expect("the filter is a DXF list")
+    }
+
+    /// Handles of `ssget "X"` with the filter, in order, as hex text, and how many entity lists it
+    /// built. It runs on its own bridge on this thread: the LISP worker and its output buffer are
+    /// shared with the tests that run at the same time.
+    fn select(host: &mut crate::context::DebugHost, filter: &str) -> (Vec<String>, usize) {
+        let filter = parse_filter(filter);
+        let _guard = crate::context::HostGuard::new(host);
+        let mut bridge = OpenCadRustBridge::new();
+        let before = built();
+        let set = bridge.ss_get("X", None, Some(&filter)).expect("ssget runs");
+        let lists = built() - before;
+        let handles = match set {
+            Some(h) => (0..bridge.ss_length(h))
+                .map(|i| format!("{:X}", bridge.ss_name(h, i).unwrap()))
+                .collect(),
+            None => Vec::new(),
+        };
+        (handles, lists)
+    }
+
+    /// The selection the exact filter gives, from the full list of every entity, in the order
+    /// ssget returns it (newest first).
+    fn exact_selection(host: &crate::context::DebugHost, filter: &[(i16, DxfValue)]) -> Vec<String> {
+        let doc = host.document();
+        let layouts = entity_header::Layouts::of(doc);
+        let mut out: Vec<String> = canvas_entities(doc)
+            .into_iter()
+            .filter(|e| lisp_cad::eval_dxf_filter(&entity_list(e, &layouts), filter))
+            .map(|e| format!("{:X}", e.common().handle.value()))
+            .collect();
+        out.reverse();
+        out
+    }
+
+    #[test]
+    fn early_filter_selects_what_the_exact_filter_selects() {
+        let mut host = crate::context::DebugHost::new(None);
+        synthetic_drawing(&mut host, 6);
+        let filter = chain_filter_dxf();
+        let expected = exact_selection(&host, &filter);
+        assert!(!expected.is_empty());
+
+        let (with_early, _) = select(&mut host, CHAIN_FILTER);
+        EARLY_FILTER_OFF.with(|c| c.set(true));
+        let (without, lists_without) = select(&mut host, CHAIN_FILTER);
+        EARLY_FILTER_OFF.with(|c| c.set(false));
+        assert_eq!(with_early, expected, "early filter changed the selection");
+        assert_eq!(without, expected, "exact path differs from the full-list filter");
+        // Without the early filter every entity gets its list built.
+        assert_eq!(lists_without, canvas_entities(host.document()).len());
+
+        // Other filters keep the same result with and without it.
+        for f in [
+            r#"'((0 . "LINE"))"#,
+            r#"'((0 . "LINE") (8 . "FrozenLayer"))"#,
+            r#"'((-4 . "<NOT") (0 . "LINE,ARC,CIRCLE") (-4 . "NOT>"))"#,
+            r#"'((-4 . "<XOR") (0 . "TEXT") (8 . "0") (-4 . "XOR>"))"#,
+            r#"'((-4 . "<OR") (0 . "CIRCLE") (410 . "Layout1") (-4 . "OR>"))"#,
+            r#"'((410 . "Layout1") (0 . "LINE"))"#,
+            r#"'((-4 . "<AND") (0 . "ELLIPSE") (-4 . ">") (41 . 0.1) (-4 . "AND>"))"#,
+            r#"'((67 . 1))"#,
+            r#"'((0 . "*LINE") (100 . "AcDbEntity"))"#,
+            r#"'((-4 . "<OR") (0 . "LINE"))"#,
+        ] {
+            let (a, _) = select(&mut host, f);
+            EARLY_FILTER_OFF.with(|c| c.set(true));
+            let (b, _) = select(&mut host, f);
+            EARLY_FILTER_OFF.with(|c| c.set(false));
+            assert_eq!(a, b, "early filter changed the selection for {f}");
+        }
+    }
+
+    #[test]
+    fn early_filter_does_not_build_lists_of_entities_rejected_by_type() {
+        let mut host = crate::context::DebugHost::new(None);
+        synthetic_drawing(&mut host, 5);
+        let total = canvas_entities(host.document()).len();
+        let (_, lists) = select(&mut host, CHAIN_FILTER);
+        // Per index: model-space, not frozen: line, arc, 2 light polylines, polyline, 2 ellipses
+        // may match; circles, texts, everything frozen and the layout lines are rejected unbuilt.
+        assert_eq!(lists, 5 * 7, "lists built: {lists} of {total}");
+        assert!(lists < total / 2);
+        // A type that matches nothing builds nothing.
+        let (none, lists) = select(&mut host, r#"'((0 . "HELIX"))"#);
+        assert!(none.is_empty());
+        assert_eq!(lists, 0);
+    }
+
+    #[test]
+    fn known_groups_filter_is_three_valued() {
+        let known = [(0, DxfValue::Str("LINE".into())), (8, DxfValue::Str("A".into()))];
+        let codes = [0, 8];
+        let f = |items: Vec<(i16, DxfValue)>| lisp_cad::eval_dxf_filter_known(&known, &codes, &items);
+        let s = |c: i16, v: &str| (c, DxfValue::Str(v.into()));
+        let op = |v: &str| (-4, DxfValue::Str(v.into()));
+        assert_eq!(f(vec![s(0, "LINE")]), Some(true));
+        assert_eq!(f(vec![s(0, "CIRCLE")]), Some(false));
+        assert_eq!(f(vec![s(0, "LINE"), (70, DxfValue::Int(1))]), None);
+        assert_eq!(f(vec![s(0, "CIRCLE"), (70, DxfValue::Int(1))]), Some(false));
+        assert_eq!(f(vec![op("<OR"), s(0, "LINE"), (70, DxfValue::Int(1)), op("OR>")]), Some(true));
+        assert_eq!(f(vec![op("<OR"), s(0, "ARC"), (70, DxfValue::Int(1)), op("OR>")]), None);
+        assert_eq!(f(vec![op("<NOT"), (70, DxfValue::Int(1)), op("NOT>")]), None);
+        assert_eq!(f(vec![op("<NOT"), s(0, "LINE"), op("NOT>")]), Some(false));
+        assert_eq!(f(vec![op("<XOR"), s(0, "LINE"), (70, DxfValue::Int(1)), op("XOR>")]), None);
+        assert_eq!(f(vec![op("<XOR"), s(0, "LINE"), s(8, "B"), op("XOR>")]), Some(true));
+        // Not well formed: the exact filter rejects everything.
+        assert_eq!(f(vec![op("<OR"), s(0, "LINE")]), Some(false));
+        assert_eq!(f(vec![]), Some(true));
+    }
+
+    /// The names the early filter uses are the ones the full list holds.
+    #[test]
+    fn quick_groups_match_the_full_list() {
+        let mut host = crate::context::DebugHost::new(None);
+        synthetic_drawing(&mut host, 1);
+        let doc = host.document();
+        let layouts = entity_header::Layouts::of(doc);
+        for ent in canvas_entities(doc) {
+            let full = entity_list(ent, &layouts);
+            let name = quick_type_name(ent).expect("synthetic types are quick");
+            let groups = |code: i16| full.iter().filter(|(c, _)| *c == code).map(|(_, v)| v.clone()).collect::<Vec<_>>();
+            assert_eq!(groups(0), vec![DxfValue::Str(name.into())]);
+            assert_eq!(groups(8), vec![DxfValue::Str(ent.common().layer.clone())]);
+            let space = entity_header::space_groups(ent, &layouts);
+            for code in [67, 410] {
+                let want: Vec<_> = space.iter().filter(|(c, _)| *c == code).map(|(_, v)| v.clone()).collect();
+                assert_eq!(groups(code), want, "group {code} of {name}");
+            }
+        }
+    }
+
+    /// Timing of `ssget "_X"` with the ChainSel filter, early filter on and off:
+    /// `cargo test --release --lib ssget_early_filter_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn ssget_early_filter_timing() {
+        let mut host = crate::context::DebugHost::new(None);
+        synthetic_drawing(&mut host, 10000);
+        let total = canvas_entities(host.document()).len();
+        let time_one = |host: &mut crate::context::DebugHost| {
+            let t = std::time::Instant::now();
+            let (handles, lists) = select(host, CHAIN_FILTER);
+            (t.elapsed(), lists, handles.len())
+        };
+        // The first run pays for one-time costs; time each mode twice.
+        let _ = time_one(&mut host);
+        let (early, lists_a, a) = time_one(&mut host);
+        EARLY_FILTER_OFF.with(|c| c.set(true));
+        let (exact, lists_b, b) = time_one(&mut host);
+        let (exact2, _, _) = time_one(&mut host);
+        EARLY_FILTER_OFF.with(|c| c.set(false));
+        let (early2, _, _) = time_one(&mut host);
+        println!("second runs: early={early2:?} exact={exact2:?}");
+        println!("entities={total} selected={a} early={early:?} (lists {lists_a}) exact={exact:?} (lists {lists_b})");
+        assert_eq!(a, b);
     }
 }
