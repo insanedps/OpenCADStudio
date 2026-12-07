@@ -5962,8 +5962,25 @@ impl CadBridge for OpenCadRustBridge {
             }
             let made_in_command = candidates.len();
             let reach = points.and_then(points_box);
+            // A filter without -4 operators is an AND of its items: its layer items (8) can be
+            // checked on the layer name alone, before building the DXF list.
+            let layer_items: Vec<(i16, DxfValue)> = match filter {
+                Some(f) if !f.iter().any(|(c, _)| *c == -4) => {
+                    f.iter().filter(|(c, _)| *c == 8).cloned().collect()
+                }
+                _ => Vec::new(),
+            };
             let _ = with_host(|host| {
                 for ent in canvas_entities(host.document()) {
+                    if !layer_items.is_empty() {
+                        let lay = [(8, DxfValue::Str(ent.common().layer.clone()))];
+                        if !layer_items
+                            .iter()
+                            .all(|it| lisp_cad::eval_dxf_filter(&lay, std::slice::from_ref(it)))
+                        {
+                            continue;
+                        }
+                    }
                     // Window, crossing, polygon and fence picks only keep entities that reach the
                     // box of the given points: skip the rest before building their DXF list,
                     // which is the slow part on a large drawing.
