@@ -1096,7 +1096,7 @@ impl Default for UserSettings {
             pick_drag_mode: None,
             pick_auto: 5,
             pick_first: true,
-            scale_pick_mode: 0,
+            scale_pick_mode: 1,
             quick_properties: false,
             quick_properties_float: false,
             quick_properties_pos: [40.0, 40.0],
