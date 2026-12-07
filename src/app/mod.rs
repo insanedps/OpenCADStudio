@@ -92,6 +92,8 @@ pub(crate) use crate::text_match;
 mod geographic_location;
 #[cfg(not(target_arch = "wasm32"))]
 mod sheet_publish;
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) mod background_jobs;
 pub(crate) mod plugin_frame;
 pub(crate) mod plugin_run;
 pub(crate) mod helpers;
