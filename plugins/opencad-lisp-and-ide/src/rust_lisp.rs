@@ -2164,6 +2164,14 @@ fn default_sysvars() -> HashMap<String, DxfValue> {
     m.insert("PSTYLEMODE".into(), DxfValue::Int(1));
     m.insert("DIMANNO".into(), DxfValue::Int(0));
     m.insert("DYNPROMPT".into(), DxfValue::Int(1));
+    // String variables a routine reads and compares or prints: the reference
+    // answers with an empty string (or its default), never nil, and a type
+    // error in a reactor after every command is what a nil here costs.
+    m.insert("MODEMACRO".into(), DxfValue::Str(String::new()));
+    m.insert("CMDNAMES".into(), DxfValue::Str(String::new()));
+    m.insert("LASTPROMPT".into(), DxfValue::Str(String::new()));
+    m.insert("PROJECTNAME".into(), DxfValue::Str(String::new()));
+    m.insert("HPNAME".into(), DxfValue::Str("ANSI31".into()));
     m.insert("TEMPPREFIX".into(), DxfValue::Str(folder_prefix(&std::env::temp_dir())));
     let local = std::env::var_os("LOCALAPPDATA")
         .map(|d| std::path::PathBuf::from(d).join("OpenCADStudio"))
@@ -12599,6 +12607,23 @@ mod tests {
             assert_eq!(br.executed_commands.last().map(|s| s.as_str()), Some("ESC"));
             assert_eq!(br.active_host_command, None);
         }
+    }
+
+    #[test]
+    fn modemacro_and_other_string_sysvars_are_strings_not_nil() {
+        let bridge = std::sync::Arc::new(std::sync::Mutex::new(OpenCadRustBridge::new()));
+        let mut env = lisp_cad::create_cad_env(bridge.clone());
+        for var in ["MODEMACRO", "CMDNAMES", "LASTPROMPT", "PROJECTNAME"] {
+            let got = lisp_core::eval_str(&format!(r#"(getvar "{var}")"#), &mut env).unwrap();
+            assert_eq!(got, lisp_core::Value::Str(String::new()), "{var}");
+        }
+        // A reactor routine's usual test: a string sysvar answers to string functions.
+        let n = lisp_core::eval_str(r#"(strlen (getvar "MODEMACRO"))"#, &mut env).unwrap();
+        assert_eq!(n, lisp_core::Value::Int(0));
+        // Settable, and kept for the session.
+        lisp_core::eval_str(r#"(setvar "MODEMACRO" "Mode: $(getvar,clayer)")"#, &mut env).unwrap();
+        let got = lisp_core::eval_str(r#"(getvar "MODEMACRO")"#, &mut env).unwrap();
+        assert_eq!(got, lisp_core::Value::Str("Mode: $(getvar,clayer)".into()));
     }
 
     #[test]
