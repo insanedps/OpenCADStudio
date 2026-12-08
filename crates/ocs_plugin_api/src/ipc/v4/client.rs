@@ -231,6 +231,9 @@ fn reader_thread(
                     }
                 }
                 Ok(HostToPluginV4::Notification(envelope)) => {
+                    if matches!(envelope.payload, HostNotification::Cancel) {
+                        crate::cancel::request();
+                    }
                     let is_sel4 = matches!(
                         &envelope.payload,
                         HostNotification::SelectionChangedV4 { .. }

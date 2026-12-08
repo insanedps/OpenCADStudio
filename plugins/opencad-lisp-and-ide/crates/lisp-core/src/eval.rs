@@ -272,6 +272,10 @@ pub fn eval_with_depth(
         Value::Cons(cons_rc) => cons_rc,
     };
 
+    if crate::take_interrupt() {
+        return Err(LispError::Cad(crate::FUNCTION_CANCELLED.to_string()));
+    }
+
     let next_nesting = CURRENT_EVAL_NESTING.with(|c| c.get()) + 1;
     let _nesting_guard = CellDepthGuard::push(&CURRENT_EVAL_NESTING, next_nesting, MAX_EVAL_NESTING)?;
     let _call_guard = CellDepthGuard::push(&CURRENT_CALL_DEPTH, effective_depth, MAX_CALL_DEPTH)?;

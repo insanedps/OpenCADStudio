@@ -114,6 +114,8 @@ pub struct DispatchResult {
     pub dead_plugins: Vec<String>,
     /// Plugins that returned an error while trying to handle the command.
     pub errors: Vec<(String, String)>,
+    /// The id of the plugin that handled it.
+    pub handled_by: Option<String>,
 }
 
 /// The outcome of [`PluginManager::attach_notification_channel`] — honest
@@ -606,6 +608,7 @@ impl PluginManager {
             match p.process.dispatch(host, cmd, &mut on_start) {
                 Ok(true) => {
                     result.handled = true;
+                    result.handled_by = Some(id);
                     return result;
                 }
                 Ok(false) => {}
@@ -704,7 +707,16 @@ impl PluginManager {
                     out.append(&mut group.command_ids());
                 }
             }
-            out.extend(p.process.manifest().command_prefixes.iter().cloned());
+            // A prefix that is no command word (the LISP plugin's `(`) is
+            // routing, not something to complete.
+            out.extend(
+                p.process
+                    .manifest()
+                    .command_prefixes
+                    .iter()
+                    .filter(|prefix| prefix.starts_with(|c: char| c.is_alphanumeric()))
+                    .cloned(),
+            );
         }
         out
     }
@@ -780,6 +792,29 @@ impl PluginManager {
             return None;
         }
         Some(Arc::clone(&target.process))
+    }
+
+    /// Whether the plugin `id` evaluates LISP: it lists `(` among its
+    /// command prefixes, so `(…)` lines go to it.
+    pub fn evaluates_lisp(&self, id: &str) -> bool {
+        self.plugins.iter().any(|p| {
+            p.process.id() == id
+                && p.process.manifest().command_prefixes.iter().any(|prefix| prefix == "(")
+        })
+    }
+
+    /// The plugin `id` as a target for a dispatch the host does not wait
+    /// for, by id (a command it handled before without advertising it): alive,
+    /// V4, notification channel attached.
+    pub fn detached_dispatch_plugin(&self, id: &str) -> Option<Arc<PluginProcess>> {
+        let p = self.plugins.iter().find(|p| p.process.id() == id)?;
+        if !p.process.is_alive()
+            || !p.process.is_v4()
+            || self.notification_channel_attached(id) != Some(true)
+        {
+            return None;
+        }
+        Some(Arc::clone(&p.process))
     }
 
     /// Entity-class declarations of every alive, non-disabled plugin that
@@ -1607,5 +1642,30 @@ mod tests {
                 .any(|n| matches!(n, HostNotification::DocumentChangedRegions { .. })),
             "a v27 endpoint must never receive the legacy Regions stream: {v27:?}"
         );
+    }
+
+    /// Step D (2026-12-08): the LISP plugin lists `(` among its prefixes, so
+    /// `(…)` lines go to it beside the window; `(` is no command word for
+    /// autocomplete, and only that plugin counts as evaluating LISP.
+    #[test]
+    fn the_lisp_prefix_routes_lines_and_stays_out_of_autocomplete() {
+        let mut lisp = plain_manifest("test.lisp");
+        lisp.command_prefixes = vec!["(".into(), "LSP".into()];
+        let manager = manager_with(vec![
+            PluginProcess::fake(lisp),
+            PluginProcess::fake(plain_manifest("test.plain")),
+        ]);
+        assert!(manager.evaluates_lisp("test.lisp"));
+        assert!(!manager.evaluates_lisp("test.plain"));
+        assert!(!manager.evaluates_lisp("test.none"));
+        let names = manager.command_names(|_| false);
+        assert!(names.iter().all(|n| n != "("), "{names:?}");
+        if manager.plugins[0].process.is_alive() {
+            assert!(names.iter().any(|n| n == "LSP"), "{names:?}");
+            assert_eq!(
+                manager.command_advertiser("(C:CS)", |_| false).as_deref(),
+                Some("test.lisp name")
+            );
+        }
     }
 }

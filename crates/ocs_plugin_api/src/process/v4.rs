@@ -433,12 +433,15 @@ impl V4Connection {
             *self.shared.waker.lock().unwrap_or_else(|e| e.into_inner()) = None;
             return Err(e);
         }
+        // No overall budget: the window keeps drawing while this runs, so a
+        // long command that keeps talking (requests, keepalives) is not cut
+        // off. A plugin silent for `timeout` is still treated as hung.
         *detached = Some(Detached {
             id,
             kind,
             timeout,
             deadline: Instant::now() + timeout,
-            hard_deadline: call_hard_budget(timeout),
+            hard_deadline: None,
         });
         Ok(id)
     }
