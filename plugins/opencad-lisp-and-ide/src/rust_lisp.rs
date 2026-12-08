@@ -4125,6 +4125,66 @@ fn dispatch_command_tokens_to_host(norm_args: &[String], mut send: impl FnMut(&s
     }
 }
 
+/// The grouping options of `(command "_.UNDO" ...)`: Begin and End bracket a
+/// group, Mark and Back set and return to a mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UndoGroupOption {
+    Begin,
+    End,
+    Mark,
+    Back,
+}
+
+/// `Some` when `args` is an UNDO with a grouping option as its first word
+/// (`UNDO BEgin`, `_.undo _end`, the full words, any prefix of them that the
+/// command line takes). A step count, All, Auto, Control, None or a bare UNDO
+/// is not one: those go to the host.
+fn undo_group_option(args: &[String]) -> Option<UndoGroupOption> {
+    let word = |s: &String| s.trim().trim_start_matches(['_', '.']).to_ascii_uppercase();
+    if word(args.first()?) != "UNDO" {
+        return None;
+    }
+    let opt = word(args.get(1)?);
+    let is = |full: &str, min: usize| opt.len() >= min && full.starts_with(opt.as_str());
+    if is("BEGIN", 2) {
+        Some(UndoGroupOption::Begin)
+    } else if is("END", 1) {
+        Some(UndoGroupOption::End)
+    } else if is("MARK", 1) {
+        Some(UndoGroupOption::Mark)
+    } else if is("BACK", 1) {
+        Some(UndoGroupOption::Back)
+    } else {
+        None
+    }
+}
+
+impl OpenCadRustBridge {
+    /// UNDO Begin / End bracket one undo step through the host's undo group, as
+    /// `vla-startundomark` / `vla-endundomark` do. Mark and Back are accepted and
+    /// change nothing: the host has no named marks. None of them reaches the
+    /// host's own UNDO, which takes only a step count and would answer with an
+    /// error that stops the commands after it. Words after the option are a
+    /// command of their own and run as one.
+    fn run_undo_group_option(&mut self, args: &[String], option: UndoGroupOption) -> Result<(), String> {
+        self.executed_commands.push(args.join(" "));
+        match option {
+            UndoGroupOption::Begin => self.start_undo_mark()?,
+            UndoGroupOption::End => self.end_undo_mark()?,
+            UndoGroupOption::Mark | UndoGroupOption::Back => {}
+        }
+        let rest: Vec<String> = args[2..]
+            .iter()
+            .skip_while(|t| is_command_terminator_token(t))
+            .cloned()
+            .collect();
+        if rest.is_empty() {
+            return Ok(());
+        }
+        self.execute_command_args(&rest)
+    }
+}
+
 impl OpenCadRustBridge {
     fn update_layer_sysvar_from_tokens<S: AsRef<str>>(&mut self, tokens: &[S], start_idx: usize) {
         let mut i = start_idx;
@@ -4877,6 +4937,9 @@ impl CadBridge for OpenCadRustBridge {
     }
 
     fn execute_command_args(&mut self, args: &[String]) -> Result<(), String> {
+        if let Some(group) = undo_group_option(args) {
+            return self.run_undo_group_option(args, group);
+        }
         self.flush_host_dirty_now();
         let Some((norm_args, prev_active)) = self.normalize_and_track_command(args) else {
             self.executed_commands.push(args.join(" "));
@@ -12607,6 +12670,36 @@ mod tests {
             assert_eq!(br.executed_commands.last().map(|s| s.as_str()), Some("ESC"));
             assert_eq!(br.active_host_command, None);
         }
+    }
+
+    #[test]
+    fn undo_begin_end_mark_back_do_not_reach_the_host_and_do_not_break_later_commands() {
+        let bridge = std::sync::Arc::new(std::sync::Mutex::new(OpenCadRustBridge::new()));
+        let mut env = lisp_cad::create_cad_env(bridge.clone());
+        for (code, depth) in [
+            (r#"(command "_.UNDO" "_BE")"#, 1),
+            (r#"(command "_.UNDO" "_BEGIN")"#, 2),
+            (r#"(command "undo" "begin")"#, 3),
+            (r#"(command "_.UNDO" "_E")"#, 2),
+            (r#"(command "_.UNDO" "_End")"#, 1),
+            (r#"(command "_.UNDO" "_M")"#, 1),
+            (r#"(command "_.UNDO" "_Back")"#, 1),
+            (r#"(command "_.UNDO" "_END" "")"#, 0),
+        ] {
+            lisp_core::eval_str(code, &mut env).unwrap_or_else(|e| panic!("{code}: {e:?}"));
+            assert_eq!(bridge.lock().unwrap().undo_mark_depth, depth, "{code}");
+        }
+        // The command stream goes on: a later command runs, and so does an UNDO with a count.
+        lisp_core::eval_str(r#"(command "_.UNDO" "_BE" "_.CIRCLE" "0,0" "5")"#, &mut env).unwrap();
+        {
+            let br = bridge.lock().unwrap();
+            assert_eq!(br.undo_mark_depth, 1);
+            assert_eq!(br.executed_commands.last().map(String::as_str), Some("_.CIRCLE 0,0 5"));
+        }
+        lisp_core::eval_str(r#"(command "_.UNDO" "_E")"#, &mut env).unwrap();
+        lisp_core::eval_str(r#"(command "_.UNDO" "2")"#, &mut env).unwrap();
+        assert_eq!(bridge.lock().unwrap().executed_commands.last().map(String::as_str), Some("_.UNDO 2"));
+        assert_eq!(bridge.lock().unwrap().undo_mark_depth, 0);
     }
 
     #[test]
