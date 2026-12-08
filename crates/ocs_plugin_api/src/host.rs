@@ -40,6 +40,14 @@ use crate::scene::{PanelScene, SceneRevision, SurfaceReject, SurfaceRejectCode};
 /// Out-of-process V4 plugins implement this; in-process hosts may return `None`.
 pub trait PluginRequestSender: Send + Sync {
     fn request(&self, req: PluginRequest) -> Result<PluginResponse, PluginRequestError>;
+
+    /// Send a request without waiting immediately for its response.
+    /// Ordering on the wire is still preserved when called from a single thread;
+    /// implementations may fall back to [`Self::request`] when pipelining is unavailable
+    /// or its in-flight window is full.
+    fn post(&self, req: PluginRequest) -> Result<(), PluginRequestError> {
+        self.request(req).map(|_| ())
+    }
 }
 
 /// One page of [`HostApi::query_entities`] (API v14).
@@ -2440,6 +2448,11 @@ pub trait HostApi {
         false
     }
 
+    /// A command name the plugin made available at runtime (a LISP `C:NAME`,
+    /// say), for the command line's autocomplete. API v48, additive; the
+    /// default does nothing, so a plugin on an older host keeps working.
+    fn register_command_name(&mut self, _name: &str) {}
+
     /// Update control values in a persistent dockable side panel or an active
     /// modal dialog (API v7, additive).
     fn update_panel(
@@ -2811,9 +2824,8 @@ pub trait HostApi {
     /// op; a host overrides it with its registry.
     ///
     /// The undo settings in the request are accepted only for mutating ops.
-    /// No mutating op exists yet; the first one (stage S05) implements the
-    /// rule that a request which applied an item opened exactly one undo
-    /// step, named in the response.
+    /// A mutating request that applied an item opened exactly one undo step,
+    /// named in the response.
     fn op_invoke(
         &mut self,
         request: &crate::ops::OpRequest,
@@ -2840,6 +2852,26 @@ pub trait HostApi {
         let _ = _app_name;
         let _ = _record_json;
         Ok(())
+    }
+
+    /// [`HostApi::op_invoke`] with the calling plugin's authenticated
+    /// identity (API v47, additive; appended at ABI tail).
+    ///
+    /// `plugin_id` is the manifest id the transport authenticated for the
+    /// calling process — fixed by the connection, never carried on the wire.
+    /// The operations that need no identity answer exactly as
+    /// [`HostApi::op_invoke`] would; the ops that check the caller's rights
+    /// (today `entity.create@1`, which needs the capability
+    /// `entity.write.<kind>@1` in the caller's declarations) read them here.
+    /// The additive twin keeps every existing host and the trait's older
+    /// users unchanged: the default ignores the id and delegates.
+    fn op_invoke_for_plugin(
+        &mut self,
+        plugin_id: &str,
+        request: &crate::ops::OpRequest,
+    ) -> Result<crate::ops::OpResponse, String> {
+        let _ = plugin_id;
+        self.op_invoke(request)
     }
 }
 

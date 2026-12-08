@@ -192,6 +192,7 @@ pub fn dxf_type_to_object_name(dxf_type: &str) -> String {
         "SOLID" => "AcDbSolid".to_string(),
         "TRACE" => "AcDbTrace".to_string(),
         "DIMENSION" => "AcDbDimension".to_string(),
+        "IMAGE" => "AcDbRasterImage".to_string(),
         "ARC_DIMENSION" => "AcDbArcDimension".to_string(),
         "LARGE_RADIAL_DIMENSION" => "AcDbRadialDimensionLarge".to_string(),
         "ELLIPSE" => "AcDbEllipse".to_string(),
@@ -300,6 +301,13 @@ pub(crate) fn dxf_pt(records: &[(i16, DxfValue)], code: i16) -> Option<[f64; 3]>
     })
 }
 
+/// The major radius of an ELLIPSE: the length of its major-axis vector (DXF 11
+/// is the endpoint relative to the centre).
+fn ellipse_major_len(records: &[(i16, DxfValue)]) -> f64 {
+    let major = dxf_pt(records, 11).unwrap_or([1.0, 0.0, 0.0]);
+    (major[0] * major[0] + major[1] * major[1] + major[2] * major[2]).sqrt()
+}
+
 /// Group code of the vertical justification, which TEXT and ATTRIB store differently.
 fn vertical_code(etype: &str) -> i16 {
     if etype == "ATTRIB" { 74 } else { 73 }
@@ -315,6 +323,25 @@ fn text_alignment(records: &[(i16, DxfValue)], etype: &str) -> i64 {
         1 => 12 + h.clamp(0, 2),
         _ => h,
     }
+}
+
+/// A flat coordinate list (x y z ...) as points.
+fn val_to_points(val: &Value) -> Result<Vec<[f64; 3]>, LispError> {
+    let items = val.to_vec().unwrap_or_default();
+    if items.len() % 3 != 0 {
+        return Err(LispError::Cad(
+            "Coordinates needs whole points (a multiple of 3 numbers)".into(),
+        ));
+    }
+    let mut out = Vec::with_capacity(items.len() / 3);
+    for chunk in items.chunks_exact(3) {
+        let mut point = [0.0; 3];
+        for (slot, item) in point.iter_mut().zip(chunk) {
+            *slot = val_to_f64(item)?;
+        }
+        out.push(point);
+    }
+    Ok(out)
 }
 
 fn val_to_string(val: &Value) -> String {
@@ -665,6 +692,10 @@ fn get_entity_property(
     }
     let obj_name = if etype == "POLYLINE" && (dxf_i64(&records, 70).unwrap_or(0) & 8 != 0) {
         "AcDb3dPolyline".to_string()
+    } else if etype == "INSERT"
+        && (dxf_i64(&records, 70).unwrap_or(0) > 1 || dxf_i64(&records, 71).unwrap_or(0) > 1)
+    {
+        "AcDbMInsertBlock".to_string()
     } else {
         dxf_type_to_object_name(&etype)
     };
@@ -749,9 +780,24 @@ fn get_entity_property(
             let info = curve::extract_curve_info(&records);
             Ok(pt_to_lisp(curve::curve_end_point(&info)))
         }
-        "CENTER" if matches!(etype.as_str(), "CIRCLE" | "ARC") => {
+        "CENTER" if matches!(etype.as_str(), "CIRCLE" | "ARC" | "ELLIPSE") => {
             Ok(pt_to_lisp(dxf_pt(&records, 10).unwrap_or([0.0, 0.0, 0.0])))
         }
+        "MAJORRADIUS" if etype == "ELLIPSE" => Ok(Value::Real(ellipse_major_len(&records))),
+        "MINORRADIUS" if etype == "ELLIPSE" => Ok(Value::Real(
+            ellipse_major_len(&records) * dxf_f64(&records, 40).unwrap_or(1.0),
+        )),
+        "BASEPOINT" if matches!(etype.as_str(), "RAY" | "XLINE") => {
+            Ok(pt_to_lisp(dxf_pt(&records, 10).unwrap_or([0.0, 0.0, 0.0])))
+        }
+        "ORIGIN" if etype == "IMAGE" => {
+            Ok(pt_to_lisp(dxf_pt(&records, 10).unwrap_or([0.0, 0.0, 0.0])))
+        }
+        "INSERTIONPOINT" if matches!(etype.as_str(), "SHAPE" | "TOLERANCE") => {
+            Ok(pt_to_lisp(dxf_pt(&records, 10).unwrap_or([0.0, 0.0, 0.0])))
+        }
+        "COLUMNSPACING" if etype == "INSERT" => Ok(Value::Real(dxf_f64(&records, 44).unwrap_or(0.0))),
+        "ROWSPACING" if etype == "INSERT" => Ok(Value::Real(dxf_f64(&records, 45).unwrap_or(0.0))),
         "RADIUS" if matches!(etype.as_str(), "CIRCLE" | "ARC") => {
             Ok(Value::Real(dxf_f64(&records, 40).unwrap_or(0.0)))
         }
@@ -819,6 +865,26 @@ fn get_entity_property(
                     Ok(Value::from_slice(&flat))
                 }
             }
+        }
+        "COORDINATES" if matches!(etype.as_str(), "3DFACE" | "SOLID" | "TRACE") => {
+            let mut flat = Vec::new();
+            for code in [10, 11, 12, 13] {
+                if let Some(pt) = dxf_pt(&records, code) {
+                    flat.extend(pt.map(Value::Real));
+                }
+            }
+            Ok(Value::from_slice(&flat))
+        }
+        "COORDINATES" if etype == "LEADER" => {
+            let mut flat = Vec::new();
+            for (c, v) in &records {
+                if *c == 10 {
+                    if let DxfValue::Point(pt) = v {
+                        flat.extend(pt.map(Value::Real));
+                    }
+                }
+            }
+            Ok(Value::from_slice(&flat))
         }
         "NAME" if etype == "INSERT" => Ok(Value::Str(dxf_str(&records, 2).unwrap_or("").to_string())),
         "EFFECTIVENAME" if etype == "INSERT" => Ok(Value::Str(
@@ -946,6 +1012,10 @@ pub fn vlax_put_property(
     }
     let obj_name = if etype == "POLYLINE" && (dxf_i64(&records, 70).unwrap_or(0) & 8 != 0) {
         "AcDb3dPolyline".to_string()
+    } else if etype == "INSERT"
+        && (dxf_i64(&records, 70).unwrap_or(0) > 1 || dxf_i64(&records, 71).unwrap_or(0) > 1)
+    {
+        "AcDbMInsertBlock".to_string()
     } else {
         dxf_type_to_object_name(&etype)
     };
@@ -1077,8 +1147,46 @@ pub fn vlax_put_property(
         "ENDPOINT" if etype == "LINE" => {
             set_dxf_code(&mut records, 11, DxfValue::Point(val_to_point(val)?));
         }
-        "CENTER" if matches!(etype.as_str(), "CIRCLE" | "ARC") => {
+        "CENTER" if matches!(etype.as_str(), "CIRCLE" | "ARC" | "ELLIPSE") => {
             set_dxf_code(&mut records, 10, DxfValue::Point(val_to_point(val)?));
+        }        "MAJORRADIUS" if etype == "ELLIPSE" => {
+            let wanted = val_to_f64(val)?.max(1e-9);
+            let major = dxf_pt(&records, 11).unwrap_or([1.0, 0.0, 0.0]);
+            let had = ellipse_major_len(&records).max(1e-9);
+            set_dxf_code(
+                &mut records,
+                11,
+                DxfValue::Point([
+                    major[0] * wanted / had,
+                    major[1] * wanted / had,
+                    major[2] * wanted / had,
+                ]),
+            );
+        }
+        "MINORRADIUS" if etype == "ELLIPSE" => {
+            let minor = val_to_f64(val)?.max(0.0);
+            let major = ellipse_major_len(&records);
+            if major < 1e-9 {
+                return Err(LispError::Cad(
+                    "MinorRadius needs a non-zero MajorRadius".into(),
+                ));
+            }
+            set_dxf_code(&mut records, 40, DxfValue::Real((minor / major).clamp(0.0, 1.0)));
+        }
+        "BASEPOINT" if matches!(etype.as_str(), "RAY" | "XLINE") => {
+            set_dxf_code(&mut records, 10, DxfValue::Point(val_to_point(val)?));
+        }
+        "ORIGIN" if etype == "IMAGE" => {
+            set_dxf_code(&mut records, 10, DxfValue::Point(val_to_point(val)?));
+        }
+        "INSERTIONPOINT" if matches!(etype.as_str(), "SHAPE" | "TOLERANCE") => {
+            set_dxf_code(&mut records, 10, DxfValue::Point(val_to_point(val)?));
+        }
+        "COLUMNSPACING" if etype == "INSERT" => {
+            set_dxf_code(&mut records, 44, DxfValue::Real(val_to_f64(val)?));
+        }
+        "ROWSPACING" if etype == "INSERT" => {
+            set_dxf_code(&mut records, 45, DxfValue::Real(val_to_f64(val)?));
         }
         "RADIUS" if matches!(etype.as_str(), "CIRCLE" | "ARC") => {
             set_dxf_code(&mut records, 40, DxfValue::Real(val_to_f64(val)?));
@@ -1108,6 +1216,26 @@ pub fn vlax_put_property(
         }
         "ZSCALEFACTOR" if etype == "INSERT" => {
             set_dxf_code(&mut records, 43, DxfValue::Real(val_to_f64(val)?));
+        }
+        "COORDINATES" if matches!(etype.as_str(), "3DFACE" | "SOLID" | "TRACE") => {
+            let points = val_to_points(val)?;
+            if points.len() != 4 {
+                return Err(LispError::Cad(format!(
+                    "Coordinates of {} needs 4 points, not {}",
+                    etype,
+                    points.len()
+                )));
+            }
+            for (index, code) in [10, 11, 12, 13].into_iter().enumerate() {
+                set_dxf_code(&mut records, code, DxfValue::Point(points[index]));
+            }
+        }
+        "COORDINATES" if etype == "LEADER" => {
+            let points = val_to_points(val)?;
+            records.retain(|(code, _)| *code != 10);
+            for point in points {
+                records.push((10, DxfValue::Point(point)));
+            }
         }
         _ => {
             return Err(LispError::Cad(format!(
@@ -1638,6 +1766,10 @@ fn invoke_entity_method(
     let etype = dxf_str(&records, 0).unwrap_or("").to_ascii_uppercase();
     let obj_name = if etype == "POLYLINE" && (dxf_i64(&records, 70).unwrap_or(0) & 8 != 0) {
         "AcDb3dPolyline".to_string()
+    } else if etype == "INSERT"
+        && (dxf_i64(&records, 70).unwrap_or(0) > 1 || dxf_i64(&records, 71).unwrap_or(0) > 1)
+    {
+        "AcDbMInsertBlock".to_string()
     } else {
         dxf_type_to_object_name(&etype)
     };
@@ -2280,6 +2412,11 @@ pub fn vlax_property_available_p(
                 "LINE" => matches!(prop_upper, "STARTPOINT" | "ENDPOINT"),
                 "CIRCLE" => matches!(prop_upper, "CENTER" | "RADIUS" | "DIAMETER"),
                 "ARC" => matches!(prop_upper, "CENTER" | "RADIUS" | "STARTANGLE" | "ENDANGLE"),
+                "ELLIPSE" => matches!(prop_upper, "CENTER" | "MAJORRADIUS" | "MINORRADIUS"),
+                "3DFACE" | "SOLID" | "TRACE" | "LEADER" => prop_upper == "COORDINATES",
+                "RAY" | "XLINE" => prop_upper == "BASEPOINT",
+                "SHAPE" | "TOLERANCE" => prop_upper == "INSERTIONPOINT",
+                "IMAGE" => prop_upper == "ORIGIN",
                 "LWPOLYLINE" => matches!(prop_upper, "CLOSED" | "ELEVATION") || activex_polyline::has_property(prop_upper),
                 "MULTILEADER" => activex_mleader::has_property(prop_upper, check_writable),
                 "MTEXT" => matches!(
@@ -2302,7 +2439,13 @@ pub fn vlax_property_available_p(
                 }
                 "INSERT" => matches!(
                     prop_upper,
-                    "INSERTIONPOINT" | "ROTATION" | "XSCALEFACTOR" | "YSCALEFACTOR" | "ZSCALEFACTOR"
+                    "INSERTIONPOINT"
+                        | "ROTATION"
+                        | "XSCALEFACTOR"
+                        | "YSCALEFACTOR"
+                        | "ZSCALEFACTOR"
+                        | "COLUMNSPACING"
+                        | "ROWSPACING"
                 ),
                 activex_dim::DXF_NAME => activex_dim::has_property(&records, prop_upper, true),
                 activex_hatch::DXF_NAME => activex_hatch::has_property(prop_upper, true),

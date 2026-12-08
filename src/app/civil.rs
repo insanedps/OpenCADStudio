@@ -72,6 +72,16 @@ pub(crate) mod civil_reads {
 
     use super::{arch, c3d, newest_profile};
 
+    /// A surface's name: the reader's, else the first text after the two
+    /// leading empty ones (the shell of a surface keeps no definitions) —
+    /// the same decode the surface list (`app::commands::surfaces`) serves
+    /// its list from.
+    fn surface_name(data: &document::classes::arch::ArchEntityData) -> String {
+        data.surface_name()
+            .or_else(|| data.decode().strings.get(2).filter(|s| !s.is_empty()).cloned())
+            .unwrap_or_default()
+    }
+
     /// The handle of a civil object as the reads serve it: hexadecimal text
     /// without a prefix, `null` when there is none (the form
     /// `optional_handle` in `objects_query` serves the dictionary objects).
@@ -97,12 +107,21 @@ pub(crate) mod civil_reads {
         match kind_id {
             // The surface kind decodes its triangulation once for the item.
             "tin_surface" => {
-                let stats = arch(document, handle)
+                let data = arch(document, handle);
+                let stats = data
                     .and_then(|data| data.tin_surface().or_else(|| data.tin_snapshot()))
                     .and_then(|surface| crate::app::civil_query::surface_stats(&surface));
+                // The surface's name (S05a): a field the catalog lists and
+                // `entity.create@1` writes, decoded from the record the way
+                // the surface list (`app::commands::surfaces`) reads it. A
+                // surface without a readable name answers `null`.
+                let name = data.map(surface_name);
                 paths
                     .iter()
-                    .map(|path| surface_civil_value(&stats, path))
+                    .map(|path| match (path.as_str(), &name) {
+                        ("/civil/name", Some(text)) if !text.is_empty() => json!(text),
+                        _ => surface_civil_value(&stats, path),
+                    })
                     .collect()
             }
             // The COGO point kind decodes the point database once for the item.
@@ -275,9 +294,20 @@ fn add_on_site(
 
 /// The vertices (x, y, elevation) of a line or polyline with the bulge of the segment that
 /// starts at each, the first again at the end of a closed one.
-fn vertices(entity: &EntityType) -> Result<Vec<(Vector3, f64)>, String> {
+pub(in crate::app) fn vertices(entity: &EntityType) -> Result<Vec<(Vector3, f64)>, String> {
     let (mut points, closed): (Vec<(Vector3, f64)>, bool) = match entity {
         EntityType::Line(l) => (vec![(l.start, 0.0), (l.end, 0.0)], false),
+        EntityType::Arc(a) => {
+            // Counterclockwise from the start angle to the end angle.
+            let mut sweep = a.end_angle - a.start_angle;
+            while sweep <= 0.0 {
+                sweep += std::f64::consts::TAU;
+            }
+            let at = |t: f64| Vector3::new(a.center.x + a.radius * t.cos(), a.center.y + a.radius * t.sin(), a.center.z);
+            let bulge = if a.normal.z < 0.0 { -(sweep / 4.0).tan() } else { (sweep / 4.0).tan() };
+            let (s, e) = if a.normal.z < 0.0 { (Vector3::new(-at(a.start_angle).x, at(a.start_angle).y, 0.0), Vector3::new(-at(a.end_angle).x, at(a.end_angle).y, 0.0)) } else { (at(a.start_angle), at(a.end_angle)) };
+            (vec![(s, bulge), (e, 0.0)], false)
+        }
         EntityType::LwPolyline(p) => {
             if p.normal.z < 0.0 {
                 return Err(crate::t!("The polyline is not in the XY plane.").into_owned());
@@ -979,6 +1009,14 @@ impl OpenCADStudio {
                 c3d::set_feature_line_vertices(&mut self.tabs[i].scene.session.document, line, &vertices).map_err(refused)?;
                 // The site's container is written again: redraw everything.
                 crate::t!("Feature line edited.").into_owned()
+            }
+            "CREATEPARCELFROMOBJECTS" => {
+                self.start_parcel_from_objects(&req.objects[0])?;
+                return Ok(String::new());
+            }
+            "CREATEPARCELROW" => {
+                self.start_parcel_row(&req.objects[0]);
+                return Ok(String::new());
             }
             "CREATEPARCEL" => {
                 let doc = &self.tabs[i].scene.session.document;
