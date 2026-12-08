@@ -108,3 +108,48 @@ fn a_plain_mtext_shows_the_inline_height_at_its_caret_too() {
     app.open_mtext_editor(DVec3::ZERO, None, RAW, OBJECT_HEIGHT, None);
     assert_eq!(ribbon_height(&app), "0.2");
 }
+
+// ── A: the editor frame is sized by the text laid out, not the object ────
+
+#[test]
+fn the_editor_frame_hugs_text_sized_by_inline_height() {
+    let mut app = new_app();
+    open_mleader(&mut app);
+    let ed = ed(&app);
+    let (top, bottom) = ed.frame_extent();
+    let highest = ed.glyph_boxes.iter().map(|b| b.ymax).fold(0.0_f32, f32::max);
+    let lowest = ed.glyph_boxes.iter().map(|b| b.ymin).fold(0.0_f32, f32::min);
+    // The text is 0.2 high: a margin of a text height at most, never the
+    // object's 0.8097 (which put the frame 1.9 below the location).
+    assert!(top - highest <= 0.2 + 1e-3, "top {top} over text top {highest}");
+    assert!(lowest - bottom <= 0.2 + 1e-3, "bottom {bottom} under text bottom {lowest}");
+}
+
+#[test]
+fn caret_and_underline_boxes_follow_the_inline_heights() {
+    // The boxes the caret, the selection and the spelling underline are placed
+    // by come from the same layout as the glyphs: 0.2 high, a line pitch of
+    // 0.2 + (0.2 + 0.8097) / 3, not the object's height.
+    let mut app = new_app();
+    open_mleader(&mut app);
+    let ed = ed(&app);
+    let pitch = 0.2 + (0.2 + OBJECT_HEIGHT as f32) / 3.0;
+    for b in ed.glyph_boxes.iter().filter(|b| b.vis < 20) {
+        assert!((b.ymax - b.ymin - 0.2).abs() < 1e-3, "{b:?}");
+    }
+    let top = |vis: usize| ed.glyph_boxes.iter().find(|b| b.vis == vis).unwrap().ymax;
+    assert!((top(0) - top(10) - pitch).abs() < 1e-3, "{} {}", top(0), top(10));
+    assert!((top(10) - top(20) - pitch).abs() < 1e-3, "{} {}", top(10), top(20));
+    assert!((ed.text_height() - 0.2).abs() < 1e-3, "{}", ed.text_height());
+}
+
+#[test]
+fn text_without_an_inline_height_sizes_the_frame_by_the_object_height() {
+    let mut app = new_app();
+    app.open_mtext_editor(DVec3::ZERO, None, "ab", 2.5, None);
+    let ed = ed(&app);
+    assert!((ed.text_height() - 2.5).abs() < 1e-3, "{}", ed.text_height());
+    let (top, bottom) = ed.frame_extent();
+    assert!((top - 1.25).abs() < 1e-3, "{top}");
+    assert!((bottom - (-2.5 * 1.8 - 1.25)).abs() < 1e-3, "{bottom}");
+}
