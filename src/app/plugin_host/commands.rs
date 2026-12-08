@@ -311,7 +311,9 @@ impl<'a> HostSession<'a> {
         self.app.plugin_ui.suppress_plugin_dispatch = true;
         let task = if self.app.tabs[tab].active_cmd.is_some() {
             // A running command owns these tokens: they answer its prompts.
-            let mut queue: Vec<String> = trimmed.split_whitespace().map(str::to_string).collect();
+            // A quoted run (a layer name with spaces) is one answer.
+            let mut queue: Vec<String> =
+                crate::app::command_driver::quoted_words(trimmed).into_iter().map(str::to_string).collect();
             if has_newline {
                 queue.push("ENTER".to_string());
             }

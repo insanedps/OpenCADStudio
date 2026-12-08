@@ -816,6 +816,19 @@ pub enum DocumentEdit {
         channel: VpOverrideChannel,
         value: String,
     },
+    /// `VpLayerUpdate` in the viewports selected one by one; command stays active.
+    VpLayerUpdateIn {
+        vp_handles: Vec<document::Handle>,
+        freeze: Vec<String>,
+        thaw: Vec<String>,
+    },
+    /// `VpLayerOverride` in the viewports selected one by one; command stays active.
+    VpLayerOverrideIn {
+        vp_handles: Vec<document::Handle>,
+        layer: String,
+        channel: VpOverrideChannel,
+        value: String,
+    },
     /// Paste clipboard entities translated so their centroid lands at `base_pt`; end command.
     PasteClipboard {
         base_pt: glam::DVec3,

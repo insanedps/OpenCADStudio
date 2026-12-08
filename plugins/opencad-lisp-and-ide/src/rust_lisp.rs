@@ -4088,7 +4088,26 @@ fn is_multi_step_cad_command(upper_cmd: &str) -> bool {
         )
 }
 
-fn dispatch_command_tokens_to_host(norm_args: &[String], mut send: impl FnMut(&str)) {
+/// `tokens` as one command line in which each token stays one word: a token
+/// with spaces (a layer name) goes in double quotes, as the host's command
+/// line reads it.
+fn join_keeping_words(tokens: &[String]) -> String {
+    tokens
+        .iter()
+        .map(|t| {
+            if t.contains(char::is_whitespace) && !t.starts_with('"') {
+                format!("\"{t}\"")
+            } else {
+                t.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `whole_words`: the command takes a string argument as ONE input even with
+/// spaces (VPLAYER's layer names), so the line keeps its tokens apart.
+fn dispatch_command_tokens_to_host(norm_args: &[String], whole_words: bool, mut send: impl FnMut(&str)) {
     if norm_args.is_empty() {
         return;
     }
@@ -4120,6 +4139,8 @@ fn dispatch_command_tokens_to_host(norm_args: &[String], mut send: impl FnMut(&s
         if norm_args.len() > 2 {
             send(&norm_args[2..].join(" "));
         }
+    } else if whole_words {
+        send(&join_keeping_words(norm_args));
     } else {
         send(&norm_args.join(" "));
     }
@@ -4245,7 +4266,7 @@ impl OpenCadRustBridge {
         if let Some(ref active_cmd) = prev_active {
             let has_terminator = norm_args.iter().any(|t| is_command_terminator_token(t));
             let ends_with_pause = norm_args.last().is_some_and(|t| is_pause_token(t));
-            if has_terminator || (active_cmd != "-LAYER" && !ends_with_pause) {
+            if has_terminator || (active_cmd != "-LAYER" && active_cmd != "VPLAYER" && !ends_with_pause) {
                 self.active_host_command = None;
             }
         } else {
@@ -4272,9 +4293,9 @@ impl OpenCadRustBridge {
             let has_terminator = norm_args[1..].iter().any(|t| is_command_terminator_token(t));
             let ends_with_pause = norm_args.last().is_some_and(|t| is_pause_token(t));
 
-            if verb == "-LAYER" {
+            if verb == "-LAYER" || verb == "VPLAYER" {
                 if !has_terminator {
-                    self.active_host_command = Some("-LAYER".to_string());
+                    self.active_host_command = Some(verb);
                 }
             } else if (norm_args.len() == 1 && is_multi_step_cad_command(&verb)) || ends_with_pause {
                 self.active_host_command = Some(verb);
@@ -4948,6 +4969,11 @@ impl CadBridge for OpenCadRustBridge {
 
         let cmd_line = norm_args.join(" ");
         self.executed_commands.push(cmd_line.clone());
+        let whole_words = prev_active.as_deref() == Some("VPLAYER")
+            || norm_args[0]
+                .trim()
+                .trim_start_matches(|c| c == '_' || c == '.')
+                .eq_ignore_ascii_case("VPLAYER");
 
         let is_layer_cmd = norm_args[0]
             .trim()
@@ -4968,7 +4994,7 @@ impl CadBridge for OpenCadRustBridge {
             if self.process_stream_tokens(&token_strs) {
                 return Ok(());
             }
-            dispatch_command_tokens_to_host(&norm_args, |cmd| bridge.queue_command(cmd.to_string()));
+            dispatch_command_tokens_to_host(&norm_args, whole_words, |cmd| bridge.queue_command(cmd.to_string()));
             return Ok(());
         }
 
@@ -4985,7 +5011,7 @@ impl CadBridge for OpenCadRustBridge {
                     let _ = host.set_selection(&[]);
                 }
             }
-            dispatch_command_tokens_to_host(&norm_args, |cmd| {
+            dispatch_command_tokens_to_host(&norm_args, whole_words, |cmd| {
                 let _ = host.execute_command(cmd);
             });
             Ok(())
@@ -12700,6 +12726,37 @@ mod tests {
         lisp_core::eval_str(r#"(command "_.UNDO" "2")"#, &mut env).unwrap();
         assert_eq!(bridge.lock().unwrap().executed_commands.last().map(String::as_str), Some("_.UNDO 2"));
         assert_eq!(bridge.lock().unwrap().undo_mark_depth, 0);
+    }
+
+    #[test]
+    fn vplayer_layer_names_with_spaces_reach_the_host_as_one_word() {
+        let args: Vec<String> = ["_.VPLAYER", "_F", "String - PVflow - Sir03,String - PVflow - Sir04", "_C", "ENTER"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let mut sent = Vec::new();
+        dispatch_command_tokens_to_host(&args, true, |line| sent.push(line.to_string()));
+        assert_eq!(
+            sent,
+            [r#"_.VPLAYER _F "String - PVflow - Sir03,String - PVflow - Sir04" _C ENTER"#]
+        );
+        // Other commands keep the plain join (TEXT's tail is text, not a quoted word).
+        let args: Vec<String> = ["TEXT", "0,0", "2.5", "0", "Hello world"].iter().map(|s| s.to_string()).collect();
+        let mut sent = Vec::new();
+        dispatch_command_tokens_to_host(&args, false, |line| sent.push(line.to_string()));
+        assert_eq!(sent, ["TEXT 0,0 2.5 0 Hello world"]);
+
+        // One (command ...) call, and several: VPLAYER stays open until an Enter.
+        let bridge = std::sync::Arc::new(std::sync::Mutex::new(OpenCadRustBridge::new()));
+        let mut env = lisp_cad::create_cad_env(bridge.clone());
+        lisp_core::eval_str(r#"(command "_.VPLAYER" "_F" "A - B" "_C")"#, &mut env).unwrap();
+        assert_eq!(bridge.lock().unwrap().active_host_command.as_deref(), Some("VPLAYER"));
+        lisp_core::eval_str(r#"(command "_T" "A - B,C - D" "_A")"#, &mut env).unwrap();
+        assert_eq!(bridge.lock().unwrap().active_host_command.as_deref(), Some("VPLAYER"));
+        lisp_core::eval_str(r#"(command "")"#, &mut env).unwrap();
+        assert_eq!(bridge.lock().unwrap().active_host_command, None);
+        lisp_core::eval_str(r#"(command "_.VPLAYER" "_F" "A - B" "_C" "")"#, &mut env).unwrap();
+        assert_eq!(bridge.lock().unwrap().active_host_command, None);
     }
 
     #[test]

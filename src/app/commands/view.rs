@@ -1450,17 +1450,15 @@ fn start_vplayer(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Optio
         app.command_line.push_error(
             crate::t!("VPLAYER: switch to a paper space layout first.").as_ref(),
         );
-    } else if scene.session.active_viewport.is_none() {
-        app.command_line.push_error(
-            crate::t!("VPLAYER: enter a viewport first (double-click or MS).").as_ref(),
-        );
     } else {
         use crate::modules::layout::vplayer::VplayerCommand;
-        let vp_handle = scene.session.active_viewport.unwrap();
+        // With no active viewport the command still runs: All and Select
+        // need none, Current says so when it is asked for.
+        let vp_handle = scene.session.active_viewport;
         // Collect current frozen layer names for display.
         let frozen_names: Vec<String> = {
             if let Some(document::EntityType::Viewport(vp)) =
-                scene.session.document.get_entity(vp_handle)
+                vp_handle.and_then(|h| scene.session.document.get_entity(h))
             {
                 vp.frozen_layers
                     .iter()
@@ -1477,7 +1475,9 @@ fn start_vplayer(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Optio
                 vec![]
             }
         };
-        if frozen_names.is_empty() {
+        if vp_handle.is_none() {
+            // Nothing to list.
+        } else if frozen_names.is_empty() {
             app.command_line.push_info(
                 crate::t!("VPLAYER: no frozen layers in active viewport.").as_ref(),
             );
@@ -1487,7 +1487,7 @@ fn start_vplayer(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Optio
                     .as_ref(),
             );
         }
-        let new_cmd = VplayerCommand::new(vp_handle);
+        let new_cmd = VplayerCommand::with_current(vp_handle);
         app.command_line.push_info(&new_cmd.prompt());
         app.tabs[i].active_cmd = Some(Box::new(new_cmd));
     }

@@ -374,11 +374,25 @@ impl OpenCADStudio {
         freeze: Vec<String>,
         thaw: Vec<String>,
     ) {
+        self.handle_vp_layer_update_in(None, vp_handle, freeze, thaw);
+    }
+
+    /// `selected`: the viewports chosen one by one; otherwise `vp_handle`, or
+    /// every viewport of the layout when that is null.
+    pub(crate) fn handle_vp_layer_update_in(
+        &mut self,
+        selected: Option<Vec<Handle>>,
+        vp_handle: Handle,
+        freeze: Vec<String>,
+        thaw: Vec<String>,
+    ) {
         let i = self.active_tab;
         let freeze = self.layers_named(&freeze.join(","));
         let thaw = self.layers_named(&thaw.join(","));
         let scene = &self.tabs[i].scene;
-        let targets = if vp_handle.is_null() {
+        let targets = if let Some(selected) = selected {
+            selected
+        } else if vp_handle.is_null() {
             scene.owned_layout_viewport_handles()
         } else {
             vec![vp_handle]
@@ -485,6 +499,19 @@ impl OpenCADStudio {
         channel: crate::command::VpOverrideChannel,
         value: &str,
     ) {
+        self.handle_vp_layer_override_in(None, vp_handle, layer, channel, value);
+    }
+
+    /// `selected`: the viewports chosen one by one; otherwise `vp_handle`, or
+    /// every viewport of the layout when that is null.
+    pub(super) fn handle_vp_layer_override_in(
+        &mut self,
+        selected: Option<Vec<Handle>>,
+        vp_handle: Handle,
+        layer: &str,
+        channel: crate::command::VpOverrideChannel,
+        value: &str,
+    ) {
         use crate::command::VpOverrideChannel;
         use document::objects::{KnownXRecordKind as Kind, XRecordValue as Value};
 
@@ -494,7 +521,17 @@ impl OpenCADStudio {
             return;
         }
 
-        let target_handles: Vec<Handle> = if vp_handle == document::Handle::NULL {
+        let target_handles: Vec<Handle> = if let Some(selected) = selected {
+            selected
+                .into_iter()
+                .filter(|h| {
+                    matches!(
+                        self.tabs[i].scene.session.document.get_entity(*h),
+                        Some(document::EntityType::Viewport(_))
+                    )
+                })
+                .collect()
+        } else if vp_handle == document::Handle::NULL {
             let block_handle = self.tabs[i].scene.current_layout_block_handle_pub();
             self.tabs[i]
                 .scene

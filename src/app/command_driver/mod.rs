@@ -99,6 +99,7 @@ mod tests;
 mod text_edit;
 mod transform;
 mod utilities;
+pub(in crate::app) use utilities::quoted_words;
 mod viewport;
 
 pub(crate) use clipboard::{
@@ -1547,6 +1548,22 @@ impl OpenCADStudio {
                 thaw,
             }) => {
                 self.handle_vp_layer_update(vp_handle, freeze, thaw);
+            }
+
+            CmdResult::Edit(DocumentEdit::VpLayerUpdateIn {
+                vp_handles,
+                freeze,
+                thaw,
+            }) => {
+                self.handle_vp_layer_update_in(Some(vp_handles), Handle::NULL, freeze, thaw);
+            }
+            CmdResult::Edit(DocumentEdit::VpLayerOverrideIn {
+                vp_handles,
+                layer,
+                channel,
+                value,
+            }) => {
+                self.handle_vp_layer_override_in(Some(vp_handles), Handle::NULL, &layer, channel, &value);
             }
 
             CmdResult::Request(HostRequest::ZoomToWindow { p1, p2 }) => {

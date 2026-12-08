@@ -223,6 +223,69 @@ mod layer_and_style_commands {
     }
 
     #[test]
+    fn vplayer_run_from_a_script_takes_several_options_and_spaced_names() {
+        use crate::command::StepInput;
+
+        let mut app = new_app();
+        let i = app.active_tab;
+        let red = document::types::Color::Index(1);
+        let names = ["String - PVflow - Sir03", "String - PVflow - Sir04", "String - PVflow - Sir05", "WALLS"];
+        let layers = names.map(|name| add_layer(&mut app, name, red));
+        let vp_a = add_viewport(&mut app, "Sheet5");
+        let vp_b = add_viewport(&mut app, "Sheet5");
+        let frozen = |app: &OpenCADStudio, vp: document::Handle| match app.tabs[i].scene.session.document.get_entity(vp) {
+            Some(document::EntityType::Viewport(v)) => layers.map(|layer| v.frozen_layers.contains(&layer)),
+            other => panic!("expected a viewport, got {other:?}"),
+        };
+        app.tabs[i].scene.session.current_layout = "Sheet5".into();
+        app.tabs[i].active_cmd =
+            Some(Box::new(crate::modules::layout::vplayer::VplayerCommand::new(vp_a)));
+        // (command "_.VPLAYER" "_F" "String - PVflow - Sir03,String - PVflow - Sir04" "_C"
+        //          "_F" "WALLS" "_A" "_T" "String - PVflow - Sir03" "_C" "")
+        for token in [
+            "_F", "\"String - PVflow - Sir03,String - PVflow - Sir04\"", "_C",
+            "_F", "WALLS", "_A",
+            "_T", "String - PVflow - Sir03", "_C",
+        ] {
+            let _ = app.feed_active_cmd(token);
+            assert!(app.tabs[i].active_cmd.is_some(), "still running after {token}: {}", out_text(&app));
+        }
+        assert_eq!(frozen(&app, vp_a), [false, true, false, true]);
+        assert_eq!(frozen(&app, vp_b), [false, false, false, true], "only All reached the other viewport");
+
+        // Wildcard over a spaced name, then an explicit list of viewports.
+        for token in ["_F", "String - PVflow - Sir*", "_S"] {
+            let _ = app.feed_active_cmd(token);
+        }
+        let _ = app.feed_active_cmd(&format!("{:X}", vp_b.value()));
+        let _ = app.feed_active_cmd("");
+        assert_eq!(frozen(&app, vp_a), [false, true, false, true]);
+        assert_eq!(frozen(&app, vp_b), [true, true, true, true]);
+        let _ = app.feed_command(StepInput::Enter);
+        assert!(app.tabs[i].active_cmd.is_none(), "Enter at the option prompt ends it");
+    }
+
+    #[test]
+    fn vplayer_one_scripted_line_with_a_quoted_spaced_name_and_several_options() {
+        let mut app = new_app();
+        let i = app.active_tab;
+        let red = document::types::Color::Index(1);
+        let layers = ["ZONE A", "ZONE B", "WALLS"].map(|name| add_layer(&mut app, name, red));
+        let vp = add_viewport(&mut app, "Sheet6");
+        app.tabs[i].scene.session.current_layout = "Sheet6".into();
+        app.tabs[i].scene.session.active_viewport = Some(vp);
+        // What the plugin sends for (command "_.VPLAYER" "_F" "ZONE A,ZONE B" "_C" "_T" "ZONE B" "_C" "").
+        let _ = app.run_script_command_line(r#"VPLAYER _F "ZONE A,ZONE B" _C _T "ZONE B" _C ENTER"#, false, true);
+        match app.tabs[i].scene.session.document.get_entity(vp) {
+            Some(document::EntityType::Viewport(v)) => {
+                assert_eq!(layers.map(|l| v.frozen_layers.contains(&l)), [true, false, false], "{}", out_text(&app));
+            }
+            other => panic!("expected a viewport, got {other:?}"),
+        }
+        assert!(app.tabs[i].active_cmd.is_none(), "the closing Enter ended the command");
+    }
+
+    #[test]
     fn dimstyle_variables_dumps_the_variable_table() {
         let mut app = new_app();
         let _ = app.run_command_line(r#"-DIMSTYLE ["VARIABLES", "ISO-25"]"#);
