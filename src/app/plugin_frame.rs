@@ -60,11 +60,7 @@ pub(crate) enum Resume {
 
 /// The command word of a line, for the command line and the status bar.
 fn label(line: &str) -> String {
-    line.split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .trim_start_matches(['_', '.'])
-        .to_ascii_uppercase()
+    super::plugin_run::run_label(line)
 }
 
 impl OpenCADStudio {

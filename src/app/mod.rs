@@ -2601,6 +2601,10 @@ pub(crate) struct PluginHost {
     pub(super) plugin_frame_pass: bool,
     /// A plugin command running beside the window (#3650, step 2).
     pub(crate) plugin_run: Option<plugin_run::PluginRun>,
+    /// Command words (upper case) the LISP plugin handled without
+    /// advertising them (`defun c:NAME`), by plugin id: they run beside the
+    /// window from the next time on, like advertised commands.
+    pub(crate) plugin_learned_verbs: rustc_hash::FxHashMap<String, String>,
     /// The running plugin command's requests are being served: commands
     /// they run are not refused.
     pub(super) plugin_serving: bool,
@@ -3559,6 +3563,7 @@ impl OpenCADStudio {
                 plugin_frame_drawn: false,
                 plugin_frame_pass: false,
                 plugin_run: None,
+                plugin_learned_verbs: Default::default(),
                 plugin_serving: false,
             }),
             control: control::State::new(),

@@ -26,7 +26,9 @@ pub static MANIFEST: PluginManifest = PluginManifest {
     api_version: ApiVersion::CURRENT,
     ribbon_order: 150,
     xdata_apps: &[],
-    command_prefixes: &["OCIDE", "LSP", "LISP", "LSPRUN", "LSPLIST", "LSPRELOAD", "LSPDIR", "LSPERR", "LISPERR", "APPLOAD", "LSPFLUSH"],
+    // `(`: LISP expressions typed on the command line come here, and the host runs them beside the
+    // window with the status-bar pill and Cancel (it routes advertised commands that way).
+    command_prefixes: &["(", "OCIDE", "LSP", "LISP", "LSPRUN", "LSPLIST", "LSPRELOAD", "LSPDIR", "LSPERR", "LISPERR", "APPLOAD", "LSPFLUSH"],
 };
 
 pub struct OpenCadLispPlugin;
@@ -42,6 +44,9 @@ impl BuiltinPlugin for OpenCadLispPlugin {
     }
 
     fn dispatch(&self, host: &mut dyn HostApi, cmd: &str) -> bool {
+        // A Cancel meant for an earlier command does not stop this one.
+        ocs_plugin_api::cancel::clear();
+        lisp_core::clear_interrupt();
         if let Some(sender) = host.plugin_request_sender() {
             context::set_global_sender(Some(std::sync::Arc::from(sender)));
         }

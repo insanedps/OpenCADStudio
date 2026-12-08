@@ -27,6 +27,27 @@ pub fn create_default_env() -> Rc<RefCell<Env>> {
     env
 }
 
+static INTERRUPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ask the running evaluation to stop (the host's Cancel): the next form it
+/// evaluates fails with "Function cancelled", once, as Esc does in the
+/// reference, so an `*error*` handler still runs.
+pub fn request_interrupt() {
+    INTERRUPT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Forget an interrupt that no evaluation took (before a new command).
+pub fn clear_interrupt() {
+    INTERRUPT.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Take a pending interrupt: true once per request.
+#[inline(always)]
+pub(crate) fn take_interrupt() -> bool {
+    INTERRUPT.load(std::sync::atomic::Ordering::Relaxed)
+        && INTERRUPT.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub type OutputSink = Box<dyn Fn(&str) + Send + Sync>;
 static OUTPUT_SINK: std::sync::Mutex<Option<OutputSink>> = std::sync::Mutex::new(None);
 

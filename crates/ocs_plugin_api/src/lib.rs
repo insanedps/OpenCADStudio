@@ -33,6 +33,7 @@
 //! - `shm` — shared-memory document views.
 //! - `ops` — the host-operation frames and their caps.
 
+pub mod cancel;
 pub mod dialog;
 pub mod entity_coverage;
 pub mod entity_coverage_types;

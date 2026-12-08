@@ -95,16 +95,22 @@ pub fn plugin_command_names(disabled: &rustc_hash::FxHashSet<String>) -> Vec<Str
 }
 
 /// Whether `line` starts a command a loaded plugin advertises (a ribbon
-/// command id or a manifest command prefix). Lisp lines never do.
+/// command id or a manifest command prefix). A LISP line `(…)` does when the
+/// LISP plugin lists `(` among its command prefixes: it then runs beside the
+/// window like any advertised plugin command.
 pub(crate) fn advertises(app: &OpenCADStudio, line: &str) -> bool {
     let line = line.trim_start();
-    if line.starts_with('(') {
-        return false;
-    }
     let Some(verb) = line.split_whitespace().next() else {
         return false;
     };
     let verb = verb.trim_start_matches(['_', '.']);
+    if app
+        .plugins
+        .plugin_learned_verbs
+        .contains_key(&verb.to_ascii_uppercase())
+    {
+        return true;
+    }
     #[cfg(test)]
     if TEST_ADVERTISED.with(|t| t.borrow().iter().any(|v| v.eq_ignore_ascii_case(verb))) {
         return true;
@@ -159,6 +165,7 @@ pub(crate) fn try_dispatch(app: &mut OpenCADStudio, tab: usize, cmd: &str) -> bo
     {
         let disabled = app.disabled_plugin_ids();
         let (handled, result) = dispatch_with_boot_retry(app, tab, cmd, &disabled);
+        learn_lisp_verb(app, cmd, result.handled_by.as_deref());
         for id in result.dead_plugins {
             app.push_plugin_error(&format!("Plugin '{id}' process died; skipping dispatch"));
         }
@@ -182,6 +189,30 @@ pub(crate) fn try_dispatch(app: &mut OpenCADStudio, tab: usize, cmd: &str) -> bo
         let _ = (app, tab, cmd);
         false
     }
+}
+
+/// A command word the LISP plugin handled without advertising it (a
+/// `defun c:NAME` command): remember it, so that from the next time on it runs
+/// beside the window (the status-bar pill, Cancel) instead of holding it.
+#[cfg(not(target_arch = "wasm32"))]
+fn learn_lisp_verb(app: &mut OpenCADStudio, cmd: &str, handled_by: Option<&str>) {
+    let Some(id) = handled_by else {
+        return;
+    };
+    let line = cmd.trim_start();
+    if line.starts_with('(') || advertises(app, line) {
+        return;
+    }
+    let Some(verb) = line.split_whitespace().next() else {
+        return;
+    };
+    let verb = verb.trim_start_matches(['_', '.']).to_ascii_uppercase();
+    if verb.is_empty()
+        || !crate::plugin::external::with_manager(|manager| manager.evaluates_lisp(id))
+    {
+        return;
+    }
+    app.plugins.plugin_learned_verbs.insert(verb, id.to_string());
 }
 
 /// One dispatch attempt against the live manager.

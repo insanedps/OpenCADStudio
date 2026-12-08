@@ -69,6 +69,16 @@ fn verb(line: &str) -> &str {
         .trim_start_matches(['_', '.'])
 }
 
+/// What the status bar calls the run of `line`: its command word, or `LISP`
+/// for a LISP expression typed on the command line.
+pub(crate) fn run_label(line: &str) -> String {
+    if line.trim_start().starts_with('(') {
+        "LISP".to_string()
+    } else {
+        verb(line).to_ascii_uppercase()
+    }
+}
+
 impl OpenCADStudio {
     /// Start `line` on its plugin without waiting, if it can run that way
     /// (see the module). `frame_drawn`: the command got its frame. `Some`:
@@ -90,13 +100,24 @@ impl OpenCADStudio {
                 || self.plugins.plugin_frame_pass
                 || self.windows.main_window.is_none()
                 || self.plugins.plugin_run.is_some()
-                || line.trim_start().starts_with('(')
             {
                 return None;
             }
             let disabled = self.disabled_plugin_ids();
+            let learned = self
+                .plugins
+                .plugin_learned_verbs
+                .get(&verb(line).to_ascii_uppercase())
+                .filter(|id| !disabled.contains(*id))
+                .cloned();
             let process = crate::plugin::external::with_manager(|manager| {
-                manager.detached_dispatch_target(verb(line), |id| disabled.contains(id))
+                manager
+                    .detached_dispatch_target(verb(line), |id| disabled.contains(id))
+                    .or_else(|| {
+                        learned
+                            .as_deref()
+                            .and_then(|id| manager.detached_dispatch_plugin(id))
+                    })
             })?;
             let (sender, wakes) = iced::futures::channel::mpsc::unbounded::<()>();
             let sender = Mutex::new(sender);
@@ -115,7 +136,7 @@ impl OpenCADStudio {
                 Ok(None) | Err(_) => return None,
             }
             self.plugins.plugin_run = Some(PluginRun {
-                label: verb(line).to_ascii_uppercase(),
+                label: run_label(line),
                 line: line.to_string(),
                 plugin_id: process.id().to_string(),
                 process: Some(process),
@@ -291,17 +312,54 @@ impl OpenCADStudio {
             }
             // Not the plugin's after all: the built-in way, as a waiting
             // dispatch that went unhandled falls through to it.
+            // A command word learned from an earlier run that the plugin no
+            // longer knows (its defun is gone): forget it and run the line
+            // the ordinary way, other plugins included.
+            Some(false)
+                if self
+                    .plugins
+                    .plugin_learned_verbs
+                    .remove(&verb(&run.line).to_ascii_uppercase())
+                    .is_some() =>
+            {
+                self.run_command_line(&run.line)
+            }
             Some(false) => {
                 let suppress = std::mem::replace(&mut self.plugin_ui.suppress_plugin_dispatch, true);
                 let task = self.run_command_line(&run.line);
                 self.plugin_ui.suppress_plugin_dispatch = suppress;
                 task
             }
-            None => Task::none(),
+            None => {
+                self.restart_dead_plugin(&run);
+                Task::none()
+            }
         };
         match run.then {
             Some((lines, restricted)) => Task::batch([task, self.run_script_lines(lines, restricted)]),
             None => task,
+        }
+    }
+}
+
+impl OpenCADStudio {
+    /// The plugin of a run that failed died (killed as hung, or crashed):
+    /// start it again at once, so the next command finds it, and say so.
+    /// Before, it stayed dead until OpenCAD Studio restarted.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn restart_dead_plugin(&mut self, run: &PluginRun) {
+        if run.process.as_ref().is_none_or(|process| process.is_alive()) {
+            return;
+        }
+        match crate::plugin::external::reload_plugin(&run.plugin_id, self) {
+            Ok(_) => self.command_line.push_info(&format!(
+                "Plugin '{}' stopped during {} and was restarted.",
+                run.plugin_id, run.label
+            )),
+            Err(error) => self.push_plugin_error(&format!(
+                "Plugin '{}' stopped during {} and could not be restarted: {error}",
+                run.plugin_id, run.label
+            )),
         }
     }
 }
@@ -311,7 +369,7 @@ impl PluginRun {
     /// A run without a plugin process, for tests of what surrounds it.
     pub(crate) fn for_test(line: &str, tab_id: u64) -> Self {
         PluginRun {
-            label: verb(line).to_ascii_uppercase(),
+            label: run_label(line),
             line: line.to_string(),
             plugin_id: "test".into(),
             #[cfg(not(target_arch = "wasm32"))]

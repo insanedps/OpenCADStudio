@@ -411,6 +411,11 @@ impl KeepaliveThrottle {
     /// For the loops that wait for a LISP evaluation: one `send_host_keepalive` per interval.
     /// A no-op in unit tests, where the global sender belongs to the test that sets it.
     fn tick(&mut self) {
+        // The host's Cancel arrives on the reader thread while this thread waits for the
+        // evaluation: hand it to the evaluator, which stops at its next form.
+        if ocs_plugin_api::cancel::take() {
+            lisp_core::request_interrupt();
+        }
         if self.due(KEEPALIVE_INTERVAL) {
             #[cfg(not(test))]
             send_host_keepalive();
