@@ -2906,6 +2906,25 @@ bg={bg_ms:.1}ms n={view_count}"
                 viewport_stack = viewport_stack.push(input);
             }
 
+            // The table cell being typed in: its text box belongs to the
+            // drawing, so it sits right above the drawing's own input layer
+            // and below every panel, menu, dropdown and tooltip pushed after
+            // it (the Table Cell panel, the context and quad menus, ...).
+            // The canvas is the viewport's size, so it is clipped to it and
+            // never reaches under the docked panels.
+            if !tab.is_start {
+                if let (Some(ed), Some(cell)) =
+                    (self.mtext_editor.as_ref(), self.table_cell_canvas())
+                {
+                    viewport_stack = viewport_stack.push(overlay::table_cell_editor_overlay(
+                        ed,
+                        cell,
+                        tab.scene.selection.borrow().view.vp_size,
+                        self.display_options.field_display,
+                    ));
+                }
+            }
+
             // Model-space render-mode picker, top-left. Sits ABOVE the
             // viewport mouse_area so clicks inside its bounds reach it
             // instead of the shader behind it; `opaque` stops them bubbling
@@ -3724,17 +3743,6 @@ bg={bg_ms:.1}ms n={view_count}"
                 let canvas = tab.scene.selection.borrow().view.vp_size;
                 // The editor's modal would swallow the clicks of a pick that
                 // the Field dialog started from it, so it waits meanwhile.
-                if let (Some(ed), Some(cell)) =
-                    (self.mtext_editor.as_ref(), self.table_cell_canvas())
-                {
-                    viewport_stack =
-                        viewport_stack.push(overlay::table_cell_editor_overlay(
-                            ed,
-                            cell,
-                            canvas,
-                            self.display_options.field_display,
-                        ));
-                }
                 if let Some(ed) = self
                     .mtext_editor
                     .as_ref()
