@@ -752,12 +752,15 @@ impl OpenCADStudio {
         };
         let background = self.plot_ui.plot_dialog.background_publish;
         self.multiplot.publishing = true;
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicU16::new(0));
+        let worker_progress = std::sync::Arc::clone(&progress);
         let work = move || -> Result<String, String> {
             let count = pages.len();
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let mut pdf = crate::io::pdf_publish::PublishPdf::create(&path)?;
                 const CHUNK: usize = 16;
+                let mut done = 0usize;
                 for (chunk_pages, chunk_titles) in
                     pages.chunks(CHUNK).zip(titles.chunks(CHUNK))
                 {
@@ -768,6 +771,8 @@ impl OpenCADStudio {
                     )?;
                     let dests = vec![None; chunk_titles.len()];
                     pdf.append(doc, chunk_titles, &dests)?;
+                    done += chunk_pages.len();
+                    report_progress(&worker_progress, done, count);
                 }
                 let doc_title = path
                     .file_stem()
@@ -777,15 +782,18 @@ impl OpenCADStudio {
             }
             #[cfg(target_arch = "wasm32")]
             {
-                let _ = &titles;
+                let _ = (&titles, &worker_progress);
                 export_plot_pdf_pages(&pages, &path, style.as_ref())?;
             }
             Ok(crate::tf!("MultiPlot exported {} page(s) to {}", count, path.display()).into_owned())
         };
         if background {
-            super::file::background_task(crate::t!("MultiPlot"), work, |res| {
-                Message::MultiPlot(MultiPlotMsg::Finished(res))
-            })
+            super::file::background_task_with_progress(
+                crate::t!("Plotting"),
+                Some(progress),
+                work,
+                |res| Message::MultiPlot(MultiPlotMsg::Finished(res)),
+            )
         } else {
             let res = work();
             self.update_multiplot(MultiPlotMsg::Finished(res))
@@ -810,14 +818,17 @@ impl OpenCADStudio {
             };
             let background = self.plot_ui.plot_dialog.background_publish;
             self.multiplot.publishing = true;
+            let progress = std::sync::Arc::new(std::sync::atomic::AtomicU16::new(0));
+            let worker_progress = std::sync::Arc::clone(&progress);
             let work = move || -> Result<String, String> {
                 if !dir.exists() {
                     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 }
                 let file_names = unique_pdf_file_names(&titles);
-                for (page, file_name) in pages.iter().zip(&file_names) {
+                for (done, (page, file_name)) in pages.iter().zip(&file_names).enumerate() {
                     let out = dir.join(file_name);
                     export_plot_pdf_pages(std::slice::from_ref(page), &out, style.as_ref())?;
+                    report_progress(&worker_progress, done + 1, pages.len());
                 }
                 Ok(crate::tf!(
                     "MultiPlot exported {} PDF file(s) to {}",
@@ -827,15 +838,24 @@ impl OpenCADStudio {
                 .into_owned())
             };
             if background {
-                super::file::background_task(crate::t!("MultiPlot"), work, |res| {
-                    Message::MultiPlot(MultiPlotMsg::Finished(res))
-                })
+                super::file::background_task_with_progress(
+                    crate::t!("Plotting"),
+                    Some(progress),
+                    work,
+                    |res| Message::MultiPlot(MultiPlotMsg::Finished(res)),
+                )
             } else {
                 let res = work();
                 self.update_multiplot(MultiPlotMsg::Finished(res))
             }
         }
     }
+}
+
+/// Publish `done` of `total` pages as the percent the status-bar pill shows.
+fn report_progress(progress: &std::sync::atomic::AtomicU16, done: usize, total: usize) {
+    let percent = if total == 0 { 100 } else { (done * 100 / total).min(100) };
+    progress.store(percent as u16, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn parse_scale_ratio(text: &str) -> Option<f64> {
@@ -1040,6 +1060,27 @@ mod tests {
             .unwrap();
         record.block_end_handle = eh;
         doc.block_records.add(record).unwrap();
+    }
+
+    #[test]
+    fn page_progress_is_a_clamped_percent() {
+        let p = std::sync::atomic::AtomicU16::new(0);
+        let read = || p.load(std::sync::atomic::Ordering::Relaxed);
+        report_progress(&p, 3, 12);
+        assert_eq!(read(), 25);
+        report_progress(&p, 12, 12);
+        assert_eq!(read(), 100);
+        report_progress(&p, 15, 12);
+        assert_eq!(read(), 100);
+        report_progress(&p, 0, 0);
+        assert_eq!(read(), 100);
+    }
+
+    #[test]
+    fn a_new_session_publishes_in_the_background() {
+        let app = OpenCADStudio::new_for_test();
+        assert!(app.plot_ui.plot_dialog.background_publish);
+        assert!(app.plot_ui.plot_dialog.background);
     }
 
     #[test]

@@ -150,6 +150,16 @@ mod tests {
     use crate::io::paper_catalog::{Margins, PaperUnits, resolve};
 
     #[test]
+    fn plots_run_in_the_background_by_default() {
+        let d = PlotDialogState::default();
+        assert!(d.background, "single plots");
+        assert!(d.background_publish, "PRINTALL / MultiPlot batches");
+        // A saved config without the field takes the default, not `false`.
+        let restored: PlotDialogState = serde_json::from_str("{}").expect("empty config");
+        assert!(restored.background_publish);
+    }
+
+    #[test]
     fn non_scaling_stroke_defaults_off_and_copies_with_plot_preferences() {
         let mut source = PlotDialogState::default();
         assert!(!source.non_scaling_stroke);
@@ -687,7 +697,8 @@ pub struct PlotDialogState {
     /// page setup is expected to remember the last plot.
     pub save_to_layout: bool,
     /// `BACKGROUNDPLOT` bit 2: batch plots (PRINTALL / PUBLISH) run in the
-    /// background; `background` is bit 1 for single plots.
+    /// background (on by default, so a long batch never freezes the window);
+    /// `background` is bit 1 for single plots.
     pub background_publish: bool,
     /// `PLOTOFFSET`: offsets count from the paper edge instead of the
     /// printable area's corner.
@@ -788,7 +799,7 @@ impl Default for PlotDialogState {
             stamp: false,
             hide_paperspace: false,
             save_to_layout: true,
-            background_publish: false,
+            background_publish: true,
             plot_offset_from_edge: false,
             paper_update: 0,
             plot_rot_mode: 2,

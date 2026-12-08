@@ -1875,7 +1875,7 @@ impl OpenCADStudio {
         F: FnOnce() -> Result<String, String> + Send + 'static,
     {
         if background {
-            background_task(crate::t!("Print all"), work, |v0| Message::Print(PrintMsg::AllFinished(v0)))
+            background_task(crate::t!("Plotting"), work, |v0| Message::Print(PrintMsg::AllFinished(v0)))
         } else {
             Task::done(Message::Print(PrintMsg::AllFinished(work())))
         }
@@ -1886,7 +1886,7 @@ impl OpenCADStudio {
         F: FnOnce() -> Result<String, String> + Send + 'static,
     {
         if background {
-            background_task(crate::t!("Plot"), work, move |result| {
+            background_task(crate::t!("Plotting"), work, move |result| {
                 Message::Background(BackgroundMsg::BackgroundIoFinished(result, reopen_plot))
             })
         } else {
