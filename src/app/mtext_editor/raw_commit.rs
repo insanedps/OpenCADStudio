@@ -109,6 +109,51 @@ impl MTextEditorState {
         self.rect_width.max(measured)
     }
 
+    /// The text height the editor frame is sized by: the tallest laid-out
+    /// character (an inline `\H` sizes the text, not the object's height),
+    /// the object's height while nothing is laid out.
+    pub(in crate::app) fn text_height(&self) -> f64 {
+        let tallest = self
+            .glyph_boxes
+            .iter()
+            .filter(|b| b.xmax - b.xmin > 1e-6)
+            .map(|b| f64::from(b.ymax - b.ymin))
+            .filter(|h| h.is_finite())
+            .fold(0.0, f64::max);
+        if tallest > 1e-9 {
+            tallest
+        } else {
+            self.height_value()
+        }
+    }
+
+    /// The editor frame's top and bottom edges in the layout frame (y up from
+    /// the text location): the laid-out text with half a text height round it,
+    /// and at least 1.8 text heights deep so a short text has room to grow.
+    pub(in crate::app) fn frame_extent(&self) -> (f32, f32) {
+        let height = self.text_height() as f32;
+        let padding = height * 0.5;
+        let top = self
+            .glyph_boxes
+            .iter()
+            .map(|b| b.ymax)
+            .fold(0.0_f32, f32::max)
+            + padding;
+        let bottom = self
+            .glyph_boxes
+            .iter()
+            .map(|b| b.ymin)
+            .fold(-height * 1.8, f32::min)
+            - padding;
+        let fixed_height = self.rect_height.trim().parse::<f32>().unwrap_or(0.0).max(0.0);
+        let bottom = if fixed_height > 0.0 {
+            bottom.min(top - fixed_height)
+        } else {
+            bottom
+        };
+        (top, bottom)
+    }
+
     /// Which way the box grows from its attachment point: 1 rightwards,
     /// 2 both ways (centred), -1 leftwards.
     pub(in crate::app) fn box_growth(&self) -> f32 {
