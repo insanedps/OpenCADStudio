@@ -498,4 +498,32 @@ mod tests {
             "nothing runs, nothing refused"
         );
     }
+
+    #[test]
+    fn a_lisp_line_is_called_lisp_in_the_status_bar() {
+        assert_eq!(run_label("(c:cs)"), "LISP");
+        assert_eq!(run_label("  (command \"_.LINE\")"), "LISP");
+        assert_eq!(run_label("_EX_RUN ALL"), "EX_RUN");
+    }
+
+    /// Step D: a command word the LISP plugin handled without advertising it
+    /// (`defun c:CS`) counts as advertised from then on, so it gets its frame
+    /// and runs beside the window; once the plugin declines it, it is
+    /// forgotten and the line runs the ordinary way.
+    #[test]
+    fn a_learned_lisp_command_runs_beside_the_window_until_declined() {
+        let mut app = OpenCADStudio::new_for_test();
+        app.automation_op(r#"{"op":"new"}"#);
+        assert!(!crate::plugin::registry::advertises(&app, "CS"));
+        app.plugins
+            .plugin_learned_verbs
+            .insert("CS".into(), "opencad.lisp_and_ide".into());
+        assert!(crate::plugin::registry::advertises(&app, "_cs"));
+        let tab_id = app.tabs[app.active_tab].id;
+        app.plugins.plugin_run = Some(PluginRun::for_test("CS", tab_id));
+        let tab = app.active_tab;
+        let _ = app.finish_plugin_run(tab, Some(false));
+        assert!(!app.plugins.plugin_learned_verbs.contains_key("CS"));
+        assert!(!crate::plugin::registry::advertises(&app, "CS"));
+    }
 }

@@ -1643,4 +1643,29 @@ mod tests {
             "a v27 endpoint must never receive the legacy Regions stream: {v27:?}"
         );
     }
+
+    /// Step D (2026-12-08): the LISP plugin lists `(` among its prefixes, so
+    /// `(…)` lines go to it beside the window; `(` is no command word for
+    /// autocomplete, and only that plugin counts as evaluating LISP.
+    #[test]
+    fn the_lisp_prefix_routes_lines_and_stays_out_of_autocomplete() {
+        let mut lisp = plain_manifest("test.lisp");
+        lisp.command_prefixes = vec!["(".into(), "LSP".into()];
+        let manager = manager_with(vec![
+            PluginProcess::fake(lisp),
+            PluginProcess::fake(plain_manifest("test.plain")),
+        ]);
+        assert!(manager.evaluates_lisp("test.lisp"));
+        assert!(!manager.evaluates_lisp("test.plain"));
+        assert!(!manager.evaluates_lisp("test.none"));
+        let names = manager.command_names(|_| false);
+        assert!(names.iter().all(|n| n != "("), "{names:?}");
+        if manager.plugins[0].process.is_alive() {
+            assert!(names.iter().any(|n| n == "LSP"), "{names:?}");
+            assert_eq!(
+                manager.command_advertiser("(C:CS)", |_| false).as_deref(),
+                Some("test.lisp name")
+            );
+        }
+    }
 }
