@@ -4,8 +4,9 @@
 //! and the feet-inch and degree notations. It consults the user conventions
 //! and the host lookups below. The conventions and the host are process-wide
 //! statics, not thread-locals: they are user settings, the same for every
-//! drawing and every thread. Unit tests of this crate read a per-thread
-//! override instead, so tests that run in parallel cannot race on them.
+//! drawing and every thread. Tests read a per-thread value instead (the unit
+//! tests of this crate, and with the `test-hooks` feature the app's tests),
+//! so tests that run in parallel cannot race on them.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -24,7 +25,8 @@ use super::coord_parse::CoordKind;
 use super::units::insunits_to_mm;
 
 /// How a bare number in a drawing with no insertion unit is read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum UnitlessReading {
     FollowMeasurement,
     Inches,
@@ -33,21 +35,25 @@ pub enum UnitlessReading {
 }
 
 /// What the inch mark (`"`) means when the drawing unit is not the inch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InchMarks {
     Convert,
     OneUnitIsOneInch,
 }
 
 /// The angle unit that `sin`, `cos` and the like take.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TrigUnit {
     DrawingAngleUnit,
     Radians,
 }
 
-/// User choices for number entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// User choices for number entry. Saved with the user settings; a choice
+/// missing from the saved file takes its default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct EntryConventions {
     pub unitless: UnitlessReading,
     pub inch_marks: InchMarks,
@@ -83,25 +89,31 @@ static CONVENTIONS: RwLock<EntryConventions> = RwLock::new(EntryConventions::DEF
 pub fn set_entry_conventions(c: EntryConventions) {
     // A poisoned lock still holds valid plain data: recover, never panic.
     *CONVENTIONS.write().unwrap_or_else(|e| e.into_inner()) = c;
+    // A test reads its own thread's value (below), so it sees what it set,
+    // and a test that restores the default settings cannot change another.
+    #[cfg(any(test, feature = "test-hooks"))]
+    TEST_CONVENTIONS.with(|t| t.set(Some(c)));
 }
 
 /// The conventions the reader uses.
 pub fn entry_conventions() -> EntryConventions {
-    // A unit test reads its thread's override, never the process-wide value,
-    // so a test that changes the conventions cannot change another test.
-    #[cfg(test)]
+    // A test reads its thread's value, never the process-wide one, so a test
+    // that changes the conventions cannot change another test.
+    #[cfg(any(test, feature = "test-hooks"))]
     {
         TEST_CONVENTIONS
             .with(|c| c.get())
             .unwrap_or(EntryConventions::DEFAULT)
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-hooks")))]
     {
         stored_entry_conventions()
     }
 }
 
-/// The process-wide conventions, whatever a test override says.
+/// The process-wide conventions, whatever a test override says. Only the
+/// reader outside tests and this crate's own tests call it.
+#[cfg(any(test, not(feature = "test-hooks")))]
 pub(crate) fn stored_entry_conventions() -> EntryConventions {
     *CONVENTIONS.read().unwrap_or_else(|e| e.into_inner())
 }
@@ -139,10 +151,14 @@ pub(crate) fn stored_entry_host() -> Option<Arc<dyn EntryHost>> {
     HOST.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
     static TEST_CONVENTIONS: std::cell::Cell<Option<EntryConventions>> =
         const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
     static TEST_HOST: RefCell<Option<Arc<dyn EntryHost>>> = const { RefCell::new(None) };
 }
 
@@ -393,6 +409,36 @@ thread_local! {
 /// A wrapper that returns `Option` loses the reason; its caller reads it here.
 pub fn last_entry_error() -> Option<EntryError> {
     LAST_ERROR.with(|e| e.borrow().clone())
+}
+
+/// The unit names a box of each kind takes, for [`ends_in_unit_start`].
+/// A test checks each against the engine's table.
+pub(crate) const LENGTH_UNIT_NAMES: [&str; 9] =
+    ["mm", "cm", "dm", "m", "km", "in", "ft", "yd", "mi"];
+pub(crate) const ANGLE_UNIT_NAMES: [&str; 6] = ["deg", "d", "rad", "r", "grad", "g"];
+
+/// Whether `text`, typed so far into a box that reads `kind`, ends in a
+/// number and then a unit name or the start of one (`2c` on the way to
+/// `2cm`, `45d`). A letter that makes such text continues the number; other
+/// letters start a keyword.
+pub fn ends_in_unit_start(text: &str, kind: EntryKind) -> bool {
+    let names: &[&str] = match kind {
+        EntryKind::Length(_) => &LENGTH_UNIT_NAMES,
+        EntryKind::Angle | EntryKind::Direction => &ANGLE_UNIT_NAMES,
+        EntryKind::Scalar | EntryKind::Count => &[],
+    };
+    let before = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let run = text[before.len()..].to_ascii_lowercase();
+    !run.is_empty()
+        && before
+            .trim_end()
+            .ends_with(|c: char| c.is_ascii_digit() || c == '.')
+        && names.iter().any(|name| name.starts_with(&run))
+}
+
+/// [`last_entry_error`], and clear it, so the next look sees only a newer read.
+pub fn take_last_entry_error() -> Option<EntryError> {
+    LAST_ERROR.with(|e| e.borrow_mut().take())
 }
 
 /// One typed value of `kind`. Lengths in the base's unit, angles and
@@ -876,9 +922,10 @@ pub fn entry_grammar_owns(text: &str) -> bool {
     })
 }
 
-/// The early evaluation the command line and the Properties rows run on
-/// typed text before its reader sees it: plain arithmetic for the readers
-/// that take only a bare number.
+/// The early evaluation the Properties rows run on typed text before the
+/// row's reader sees it: plain arithmetic for the readers that take only a
+/// bare number. The command line and dynamic input no longer run it: each
+/// step reads its text with its own kind.
 ///
 /// Text the early step reads whole (`12/2`, and feet and inches such as
 /// `5'6"`, which it reads as a length) becomes that number, as before, since

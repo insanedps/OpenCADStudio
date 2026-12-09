@@ -1,4 +1,4 @@
-//! Finding 290: an OFFSET copy keeps its source's colour, linetype,
+//! An OFFSET copy keeps its source's colour, linetype,
 //! lineweight and linetype scale; the Layer option only picks the layer.
 #[cfg(test)]
 mod offset_appearance_tests {

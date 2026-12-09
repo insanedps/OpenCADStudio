@@ -549,6 +549,15 @@ pub fn parse_typed_direction(text: &str) -> Option<f64> {
     super::entry::parse_entry(text, super::entry::EntryKind::Direction).ok()
 }
 
+/// Read a count typed at a command prompt: a whole number, not negative.
+/// Arithmetic works (`2*4`); a unit name or a fraction does not.
+pub fn parse_typed_count(text: &str) -> Option<u64> {
+    super::entry::parse_entry(text, super::entry::EntryKind::Count)
+        .ok()
+        .filter(|n| *n >= 0.0)
+        .map(|n| n as u64)
+}
+
 /// Two interior triangles covering a quad (flat list, 6 vertices) — the
 /// click-anywhere pick surface for frame-like entities (image, OLE frame,
 /// underlay, wipeout). Corners in ring order.
@@ -779,6 +788,27 @@ pub fn stepper_prop(label: &str, field: &'static str, display: impl Into<String>
             field,
             display: display.into(),
         },
+    }
+}
+
+/// What a value typed in a Properties row is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PropKind {
+    /// A length or coordinate: unit names work, in the drawing's unit.
+    Length,
+    /// An angle: in the drawing's angle unit unless the text names one.
+    Angle,
+    /// A number with no unit (a scale, a ratio, an area): arithmetic only.
+    Factor,
+}
+
+/// A value typed in a Properties row, read with the row's kind. An angle
+/// comes back in degrees, as the rows hold it.
+pub fn parse_prop(value: &str, kind: PropKind) -> Option<f64> {
+    match kind {
+        PropKind::Length => parse_typed_length(value),
+        PropKind::Angle => parse_typed_angle(value).map(f64::to_degrees),
+        PropKind::Factor => super::entry::parse_entry(value, super::entry::EntryKind::Scalar).ok(),
     }
 }
 

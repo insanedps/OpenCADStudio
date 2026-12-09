@@ -54,6 +54,7 @@ pub struct PdfImportSettings {
     pub fills: bool,
     pub text: bool,
     pub raster: bool,
+    pub embed_images: bool,
     pub layers: ImportLayers,
     pub as_block: bool,
     pub join: bool,
@@ -69,6 +70,7 @@ impl Default for PdfImportSettings {
             fills: true,
             text: true,
             raster: false,
+            embed_images: false,
             layers: ImportLayers::Pdf,
             as_block: false,
             join: true,
@@ -633,15 +635,18 @@ impl CadCommand for PdfImportCommand {
             Step::Reading => CmdResult::NeedPoint,
             Step::Page => self.page(text),
             Step::PageList => self.page_list(text),
-            Step::Scale => match token.parse::<f64>() {
+            Step::Scale => match crate::entities::entry::parse_entry(
+                &token,
+                crate::entities::entry::EntryKind::Scalar,
+            ) {
                 Ok(v) => self.scale(v),
                 Err(_) if token.is_empty() => self.scale(1.0),
                 Err(_) => {
                     CmdResult::ReportError("Requires numeric distance or second point.".to_string())
                 }
             },
-            Step::Rotation => match token.parse::<f64>() {
-                Ok(v) => self.rotation(v.to_radians()),
+            Step::Rotation => match crate::entities::common::parse_typed_angle(&token).ok_or(()) {
+                Ok(v) => self.rotation(v),
                 Err(_) if token.is_empty() => self.rotation(0.0),
                 Err(_) => CmdResult::ReportError(
                     "Requires valid numeric angle or second point.".to_string(),
@@ -888,8 +893,8 @@ impl LayerNaming {
     }
 }
 
-/// An image the import places: its pixels go to a PNG file named by the
-/// caller, then a raster image at `insertion` spanning `u` × `v` per pixel.
+/// Pixels and placement for a linked or embedded picture. `insertion` is
+/// the bottom-left corner; `u` and `v` are the per-pixel steps.
 #[derive(Clone, Debug)]
 pub struct ImageImport {
     pub rgba: Vec<u8>,

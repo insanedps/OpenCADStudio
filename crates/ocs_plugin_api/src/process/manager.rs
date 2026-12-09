@@ -932,6 +932,54 @@ impl PluginManager {
         }
     }
 
+    /// Declared commands of every alive, non-disabled plugin (API v47,
+    /// stage S07), in load order as `(plugin id, commands)` — the bridge
+    /// read `plugin_commands` lists them. Consulted at read time only,
+    /// never cached, so the result always mirrors the live loaded set: a
+    /// plugin that failed to load, is disabled or whose process has died
+    /// contributes nothing.
+    pub fn declared_commands<F: Fn(&str) -> bool>(
+        &self,
+        is_disabled: F,
+    ) -> Vec<(String, Vec<crate::ops::DeclaredCommand>)> {
+        let mut out = Vec::new();
+        for p in &self.plugins {
+            if is_disabled(p.process.id()) || !p.process.is_alive() {
+                continue;
+            }
+            let commands = p.process.commands().to_vec();
+            if !commands.is_empty() {
+                out.push((p.process.id().to_string(), commands));
+            }
+        }
+        out
+    }
+
+    /// One declared command of one loaded plugin by ids (API v47, S07), for
+    /// the bridge run `plugin_command`. An unknown plugin or command id
+    /// answers none, exactly like [`Self::process`], and so does a plugin
+    /// whose process has died — the list read serves no command of a dead
+    /// process, and the run resolves through here.
+    pub fn declared_command(
+        &self,
+        plugin_id: &str,
+        command_id: &str,
+    ) -> Option<crate::ops::DeclaredCommand> {
+        let plugin = self
+            .plugins
+            .iter()
+            .find(|p| p.process.id() == plugin_id)?;
+        if !plugin.process.is_alive() {
+            return None;
+        }
+        plugin
+            .process
+            .commands()
+            .iter()
+            .find(|command| command.id == command_id)
+            .cloned()
+    }
+
     /// Drain any plugin→host requests that have arrived asynchronously across
     /// all loaded plugins. Errors are logged; this is best-effort.
     pub fn drain_requests(
@@ -941,6 +989,11 @@ impl PluginManager {
     ) {
         for p in &self.plugins {
             if !p.process.is_alive() {
+                // A plugin that went away with an undo group open: the group
+                // is closed exactly as the plugin's own end would close it,
+                // so it lands its step or is discarded and stops blocking
+                // the tab.
+                host.close_plugin_undo_groups(p.process.id());
                 continue;
             }
             if let Err(e) = p.process.drain_requests(host, on_start_interactive) {
@@ -1035,6 +1088,122 @@ impl Drop for PluginManager {
 #[cfg(all(test, feature = "host"))]
 mod tests {
     use super::*;
+
+    /// The drain loop's teardown for a plugin whose process is gone: a
+    /// crash, a disconnect, or a call that hit its time limit (which marks
+    /// the connection dead) all leave `is_alive()` false, and the next
+    /// drain pass closes the open undo groups the plugin left, so they
+    /// cannot block the tab. Without the hook the drain pass serves no
+    /// request for a dead process and the group would stay held.
+    #[test]
+    fn drain_requests_closes_the_undo_groups_of_a_dead_plugin() {
+        use std::cell::RefCell;
+
+        struct EmptyReader;
+        impl crate::host::DocumentReader for EmptyReader {
+            fn entity_count(&self) -> usize {
+                0
+            }
+            fn for_each_entity(&self, _f: &mut dyn FnMut(crate::host::ReaderEntity<'_>)) {}
+            fn layer_name(&self, _handle: document::Handle) -> Option<&str> {
+                None
+            }
+            fn app_id_name(&self, _handle: document::Handle) -> Option<&str> {
+                None
+            }
+        }
+
+        /// Records the teardown calls the drain pass makes.
+        struct RecordingHost {
+            closed: RefCell<Vec<String>>,
+        }
+        impl HostApi for RecordingHost {
+            fn tab_index(&self) -> usize {
+                0
+            }
+            fn document(&self) -> &document::Document {
+                panic!("not used")
+            }
+            fn document_mut(&mut self) -> &mut document::Document {
+                panic!("not used")
+            }
+            fn document_reader(&self) -> Box<dyn crate::host::DocumentReader + '_> {
+                Box::new(EmptyReader)
+            }
+            fn add_entity(&mut self, _entity: document::EntityType) -> document::Handle {
+                panic!("not used")
+            }
+            fn bump_geometry(&mut self) {}
+            fn read_record(
+                &self,
+                _handle: document::Handle,
+                _app_name: &str,
+            ) -> Option<&document::xdata::ExtendedDataRecord> {
+                None
+            }
+            fn write_record(
+                &mut self,
+                _handle: document::Handle,
+                _record: document::xdata::ExtendedDataRecord,
+            ) -> bool {
+                false
+            }
+            fn remove_record(
+                &mut self,
+                _handle: document::Handle,
+                _app_name: &str,
+            ) -> bool {
+                false
+            }
+            fn push_undo(&mut self, _label: &str) {}
+            fn set_dirty(&mut self) {}
+            fn push_info(&mut self, _msg: &str) {}
+            fn push_output(&mut self, _msg: &str) {}
+            fn push_error(&mut self, _msg: &str) {}
+            fn start_interactive(&mut self, _command: Box<dyn crate::host::InteractiveCommand>) {}
+            fn plugin_state_any(
+                &self,
+                _plugin_id: &str,
+            ) -> Option<&(dyn std::any::Any + Send + Sync)> {
+                None
+            }
+            fn plugin_state_any_mut(
+                &mut self,
+                _plugin_id: &str,
+            ) -> Option<&mut (dyn std::any::Any + Send + Sync)> {
+                None
+            }
+            fn ensure_plugin_state_any(
+                &mut self,
+                _plugin_id: &'static str,
+                _init: &mut dyn FnMut() -> Box<dyn std::any::Any + Send + Sync>,
+            ) -> Option<&mut (dyn std::any::Any + Send + Sync)> {
+                None
+            }
+            fn close_plugin_undo_groups(&mut self, plugin_id: &str) {
+                self.closed.borrow_mut().push(plugin_id.to_owned());
+            }
+        }
+
+        let manager = manager_with(vec![PluginProcess::fake(plain_manifest("test.dead"))]);
+        manager.plugins[0]
+            .process
+            .shutdown_and_wait(Duration::from_secs(5))
+            .expect("child shut down");
+        assert!(
+            !manager.plugins[0].process.is_alive(),
+            "the test's stand-in process is dead"
+        );
+        let mut host = RecordingHost {
+            closed: RefCell::new(Vec::new()),
+        };
+        manager.drain_requests(&mut host, &mut |_| {});
+        assert_eq!(
+            host.closed.borrow().as_slice(),
+            ["test.dead".to_owned()],
+            "the drain pass closes a dead plugin's open undo groups"
+        );
+    }
 
     #[test]
     fn dispatch_with_no_plugins_is_not_handled() {
@@ -1258,6 +1427,47 @@ mod tests {
         );
     }
 
+    /// API v47, S07: the run's resolution refuses a dead process's command
+    /// the way the list read does — found while the process lives, none
+    /// after it died.
+    #[test]
+    fn declared_command_hides_a_dead_plugins_command_like_the_list_read() {
+        let declarations = r#"{
+            "capabilities": ["entity.write.cogo_point@1"],
+            "commands": [ { "id": "test.make_point", "title": "Make point",
+                "kind": "HostOp", "op": "entity.create@1",
+                "input_schema": { "type": "object" },
+                "undo_label": "Plugin point" } ]
+        }"#;
+        let process = with_commands(
+            PluginProcess::fake(owned_manifest_with_api("test.commands.plugin", 47)),
+            declarations,
+        );
+        let manager = manager_with(vec![process]);
+        assert!(
+            manager
+                .declared_command("test.commands.plugin", "test.make_point")
+                .is_some(),
+            "the command is found while the process lives"
+        );
+        assert!(
+            manager
+                .declared_command("test.commands.plugin", "test.nothere")
+                .is_none(),
+            "an unknown command id answers none"
+        );
+        manager.plugins[0]
+            .process
+            .shutdown_and_wait(Duration::from_secs(5))
+            .expect("child shut down");
+        assert!(
+            manager
+                .declared_command("test.commands.plugin", "test.make_point")
+                .is_none(),
+            "a dead process's command is refused like the list read refuses it"
+        );
+    }
+
     fn owned_manifest_with_api(
         id: &str,
         api_version: u32,
@@ -1288,6 +1498,16 @@ mod tests {
     fn with_declarations(mut process: PluginProcess, text: &str) -> PluginProcess {
         process.declarations = Some(text.to_owned());
         process.declarations_json = serde_json::from_str(text).ok();
+        process
+    }
+
+    /// Sets a fake process's declared commands the way a spawn does: parsed
+    /// and validated from the declarations text (API v47, S07).
+    fn with_commands(mut process: PluginProcess, text: &str) -> PluginProcess {
+        let json = serde_json::from_str::<serde_json::Value>(text).expect("declarations JSON");
+        let (commands, problems) = crate::ops::parse_declared_commands(&json);
+        assert!(problems.is_empty(), "{problems:?}");
+        process.commands = commands;
         process
     }
 
@@ -1497,6 +1717,7 @@ mod tests {
             ribbon_tabs: vec![],
             declarations: None,
             declarations_json: None,
+            commands: Vec::new(),
             serial: crate::process::next_process_serial(),
             ribbon_title: None,
             io_lines: std::sync::Mutex::new(None),

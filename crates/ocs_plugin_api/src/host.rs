@@ -425,6 +425,19 @@ pub enum TableOperation {
         style: Option<Handle>,
         label_style: Option<Handle>,
     },
+    /// Set one dynamic property of the block reference `insert`, as its row
+    /// in the Properties palette does: `property` is the row's label (such as
+    /// a parameter's `Distance1` or its own label) or its control API field id
+    /// (`dyn_<parameter>_<component>`); `value` is a number or expression for
+    /// a length, angle or position, or the option's name for a flip state,
+    /// lookup or table row. One undo step; returns `insert`. Refused for an
+    /// unknown property, a value the parameter does not accept and on a
+    /// locked layer (API v49).
+    BlockParameterSet {
+        insert: Handle,
+        property: String,
+        value: String,
+    },
 }
 
 /// The style tables `TableOperation` can rename, delete or make current.
@@ -1294,8 +1307,8 @@ pub trait BuiltinPlugin: Send + Sync {
     }
 
     /// The plugin's declarations as JSON text (API v47, additive):
-    /// capabilities and record schemas; later versions add commands and
-    /// kinds. `None` for a plugin without declarations (the default).
+    /// capabilities, record schemas and commands; later versions add kinds.
+    /// `None` for a plugin without declarations (the default).
     ///
     /// The text is data of the plugin binary, returned as text and not as a
     /// struct so that a plugin compiled against an older API keeps loading
@@ -1310,6 +1323,19 @@ pub trait BuiltinPlugin: Send + Sync {
     ///   JSON Schema of the record's JSON form; a schema for an app the
     ///   manifest does not declare is ignored.
     /// - `capabilities`: a list of names.
+    /// - `commands`: a list of `{ "id", "title", "kind", "op",
+    ///   "input_schema", "undo_label" }` (stage S07). `kind` is `Command`
+    ///   (the plugin carries the command out itself, through the existing
+    ///   dispatch) or `HostOp` (the host runs the operation `op` names,
+    ///   validating arguments against `input_schema` and opening the
+    ///   command's `undo_label` step). `Recipe` is refused in this stage.
+    ///   Commands are validated once when the plugin loads; an invalid one
+    ///   is dropped with an error line and never stops the others. These
+    ///   are the only keys read: a command that names any other key — the
+    ///   plan's `applies_to`, or a key of a later stage — is dropped with
+    ///   an error line naming the key. A declared command places nothing
+    ///   in a ribbon or a context menu yet; it is listed by the command
+    ///   reads and runs through the dispatch or the op it names.
     fn declarations(&self) -> Option<&'static str> {
         None
     }
@@ -1340,6 +1366,22 @@ pub enum InteractiveInputKind {
     /// Free-form command-line text: preserves letter case, bypasses math
     /// evaluation, and keeps Space literal until Enter submits.
     FreeText,
+    /// A number of the given kind (API v50), submitted as a
+    /// [`InteractiveInputKind::SingleToken`] step is. The host reads the typed
+    /// text with its entry reader (arithmetic such as `=2*4`) and hands the
+    /// plugin the plain number; text that does not read as one, such as a
+    /// keyword, reaches the plugin as typed.
+    Number(NumberKind),
+}
+
+/// What an [`InteractiveInputKind::Number`] step reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
+pub enum NumberKind {
+    /// A real number with no unit.
+    Real,
+    /// A whole number.
+    Integer,
 }
 
 /// A point-driven interactive command a plugin starts via
@@ -1861,6 +1903,22 @@ pub trait HostApi {
     }
     /// Close the step [`HostApi::begin_undo_group`] opened.
     fn end_undo_group(&mut self) {}
+
+    /// Open the undo group the plugin `plugin_id` names with
+    /// [`HostApi::begin_undo_group`], binding the group to that plugin: a
+    /// write request the plugin joins later names this group, and another
+    /// plugin's join is refused. The host's dispatch knows the calling
+    /// plugin here; the default opens the group unbound.
+    fn begin_undo_group_for_plugin(&mut self, _plugin_id: &str, label: &str) {
+        self.begin_undo_group(label);
+    }
+
+    /// Close the undo group `plugin_id` still holds open on this session's
+    /// tab (teardown): the group lands as one step when something changed
+    /// in it and is discarded when nothing did. A host calls this when the
+    /// plugin's command ends, is cancelled, hits its deadline, or its
+    /// process disconnects or dies. The default does nothing.
+    fn close_plugin_undo_groups(&mut self, _plugin_id: &str) {}
 
     /// The entities matching `query`, one page at a time (API v14). `query`
     /// is the JSON of the control API's `query` operation, e.g.
@@ -2453,6 +2511,10 @@ pub trait HostApi {
     /// default does nothing, so a plugin on an older host keeps working.
     fn register_command_name(&mut self, _name: &str) {}
 
+    /// Forget a name registered with [`HostApi::register_command_name`]
+    /// (API v48, additive): the command was undefined or its tab closed.
+    fn unregister_command_name(&mut self, _name: &str) {}
+
     /// Update control values in a persistent dockable side panel or an active
     /// modal dialog (API v7, additive).
     fn update_panel(
@@ -2872,6 +2934,32 @@ pub trait HostApi {
     ) -> Result<crate::ops::OpResponse, String> {
         let _ = plugin_id;
         self.op_invoke(request)
+    }
+
+    /// Update a panel with the two optional direct-edit fields
+    /// (`cell_errors`, `kpis`) of API v51 beside the values (additive;
+    /// appended at the ABI tail). The default drops the two fields and
+    /// answers through [`Self::update_panel`]: a host that predates
+    /// the fields has no place to show them, and a plugin that does not
+    /// implement this call keeps compiling.
+    fn update_panel_values_extended(
+        &mut self,
+        panel_id: &str,
+        values: crate::dialog::UpdatePanelValues,
+    ) -> bool {
+        self.update_panel(panel_id, values.values)
+    }
+
+    /// [`Self::update_panel_values_extended`] for the transport's
+    /// authenticated owner. The default keeps the legacy values behavior —
+    /// through the authenticated legacy path — and drops the two fields.
+    fn update_panel_values_extended_for_plugin(
+        &mut self,
+        plugin_id: &str,
+        panel_id: &str,
+        values: crate::dialog::UpdatePanelValues,
+    ) -> bool {
+        self.update_panel_for_plugin(plugin_id, panel_id, values.values)
     }
 }
 

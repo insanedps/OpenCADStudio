@@ -149,8 +149,8 @@ fn object_reactors_follow_their_owners() {
     assert!(reactors::watched_owners(":vlr-modified").is_empty());
 }
 
-/// Finding 291 (C): a command reactor callback always gets (reactor (list "NAME")), as in
-/// AutoCAD, with "" when the host does not know the name: a callback that calls
+/// A command reactor callback always gets (reactor (list "NAME")), as in other CAD
+/// programs, with "" when the host does not know the name: a callback that calls
 /// (strcase (car args)) must not fail with "expected string, got nil".
 #[test]
 fn command_events_always_hand_the_callback_a_command_name() {

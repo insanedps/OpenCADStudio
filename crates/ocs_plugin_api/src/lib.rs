@@ -72,6 +72,14 @@ pub mod shm;
 #[cfg(feature = "host")]
 pub mod ops;
 
+/// The plugin-side page cache (API v47, stage S03d): what a plugin keeps of
+/// its bounded reads between the host's document deltas, how it decides
+/// what still binds, and how it finds the changed fields of a changed
+/// object from one repeated bounded read. Only built with the `host`
+/// feature (it rides the op frames' caps).
+#[cfg(feature = "host")]
+pub mod page_cache;
+
 /// The JSON form of application records, for schema validation — only built
 /// with the `host` feature (the record types it converts live in `document`).
 #[cfg(feature = "host")]
@@ -129,11 +137,14 @@ pub use process::{DispatchResult, PluginError, PluginManager, PluginProcess};
 
 #[cfg(feature = "host")]
 pub use ops::{
-    OpApply, OpDescriptor, OpEffect, OpFieldError, OpFrameError, OpItem, OpItemOutcome,
-    OpItemResult, OpRequest, OpResponse, OpUndo, OpUndoMode, OpUndoStep, MAX_OP_ID_LEN,
-    MAX_OP_ITEMS, MAX_OP_JSON_BYTES, MAX_OP_REQUEST_BYTES, MAX_OP_RESPONSE_BYTES, MAX_OP_TEXT_LEN,
-    OP_CATALOG,
+    DeclaredCommand, DeclaredCommandKind, OpApply, OpDescriptor, OpEffect, OpFieldError,
+    OpFrameError, OpItem, OpItemOutcome, OpItemResult, OpRequest, OpResponse, OpUndo, OpUndoMode,
+    OpUndoStep, MAX_OP_ID_LEN, MAX_OP_ITEMS, MAX_OP_JSON_BYTES, MAX_OP_REQUEST_BYTES,
+    MAX_OP_RESPONSE_BYTES, MAX_OP_TEXT_LEN, OP_CATALOG,
 };
+
+#[cfg(feature = "host")]
+pub use page_cache::{PageCache, StoredRead};
 
 #[cfg(feature = "host")]
 pub use records::xdata_record_json;

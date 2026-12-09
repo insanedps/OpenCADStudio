@@ -141,7 +141,7 @@ pub fn wants(event: &str) -> bool {
 pub fn fire_editor(env: &mut Rc<RefCell<Env>>, event: &str, data: Value) -> Vec<String> {
     let event = event.to_ascii_uppercase();
     let calls = matching(&event, |r| r.kind != "OBJECT");
-    // As in AutoCAD a command callback always gets (reactor (list "NAME")): "" when the
+    // A command callback always gets (reactor (list "NAME")), as in other CAD programs: "" when the
     // name is unknown, never nil.
     let data = match data {
         Value::Nil if event.starts_with(":VLR-COMMAND") => Value::from_slice(&[Value::Str(String::new())]),

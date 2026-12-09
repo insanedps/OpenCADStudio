@@ -5086,6 +5086,8 @@ impl CadBridge for OpenCadRustBridge {
         if let Some(tab_cmds) = cmds.get_mut(&tab_id) {
             tab_cmds.remove(&name.to_uppercase());
         }
+        // The command line must stop offering it.
+        let _ = with_host(|h| h.unregister_command_name(name));
         Ok(())
     }
 
@@ -6432,7 +6434,12 @@ impl CadBridge for OpenCadRustBridge {
     fn get_string(&mut self, has_spaces: bool, prompt: &str) -> Result<Option<String>, String> {
         self.flush_host_dirty_now();
         self.init_get_state = None;
-        let Some(text) = prompt_command_line_text(prompt, "Enter string:", true)? else {
+        let Some(text) = prompt_command_line_text(
+            prompt,
+            "Enter string:",
+            crate::interactive::InteractionMode::Text { free_text: true },
+        )?
+        else {
             return Ok(None);
         };
         Ok(Some(truncate_getstring(&text, has_spaces)))
@@ -6442,7 +6449,14 @@ impl CadBridge for OpenCadRustBridge {
         self.flush_host_dirty_now();
         let (bits, _) = self.init_get_state.take().unwrap_or((0, String::new()));
         loop {
-            let Some(text) = prompt_command_line_text(prompt, "Enter integer:", false)? else {
+            let Some(text) = prompt_command_line_text(
+                prompt,
+                "Enter integer:",
+                crate::interactive::InteractionMode::Number(
+                    ocs_plugin_api::host::NumberKind::Integer,
+                ),
+            )?
+            else {
                 return Ok(None);
             };
             match check_initget_int(bits, &text) {
@@ -6456,7 +6470,12 @@ impl CadBridge for OpenCadRustBridge {
         self.flush_host_dirty_now();
         let (bits, _) = self.init_get_state.take().unwrap_or((0, String::new()));
         loop {
-            let Some(text) = prompt_command_line_text(prompt, "Enter number:", false)? else {
+            let Some(text) = prompt_command_line_text(
+                prompt,
+                "Enter number:",
+                crate::interactive::InteractionMode::Number(ocs_plugin_api::host::NumberKind::Real),
+            )?
+            else {
                 return Ok(None);
             };
             match check_initget_real(bits, &text) {
@@ -6482,7 +6501,12 @@ impl CadBridge for OpenCadRustBridge {
             }
         };
         loop {
-            let Some(text) = prompt_command_line_text(&kword_prompt, "Enter keyword:", false)? else {
+            let Some(text) = prompt_command_line_text(
+                &kword_prompt,
+                "Enter keyword:",
+                crate::interactive::InteractionMode::Text { free_text: false },
+            )?
+            else {
                 return Ok(None);
             };
             match check_initget_kword(bits, &kws, &listing, &text) {
@@ -9750,23 +9774,21 @@ pub(crate) fn check_initget_kword(
     }
 }
 
-/// Ask for one line of text on the CAD command line. Esc is an error.
+/// Ask for one line of text on the CAD command line, at a step of `mode`
+/// (text, or a number the host reads). Esc is an error.
 fn prompt_command_line_text(
     prompt: &str,
     fallback: &str,
-    free_text: bool,
+    mode: crate::interactive::InteractionMode,
 ) -> Result<Option<String>, String> {
     let cleaned = prompt.trim();
     let prompt_text = if cleaned.is_empty() { fallback } else { cleaned };
     let bridge = if let Some(b) = active_interactive() {
         b
     } else {
-        crate::context::ensure_interactive_with_mode(
-            prompt_text,
-            crate::interactive::InteractionMode::Text { free_text },
-        )?
+        crate::context::ensure_interactive_with_mode(prompt_text, mode)?
     };
-    let text = bridge.get_text(prompt_text, free_text);
+    let text = bridge.get_text_in(prompt_text, mode);
     bridge.check_cancelled()?;
     Ok(text)
 }
@@ -12922,23 +12944,44 @@ mod tests {
         assert_eq!(cmd.input_kind(), InteractiveInputKind::FreeText);
         assert!(matches!(cmd.on_enter(), CommandStep::NeedPoint));
 
-        // 5. initget 1 + getint -> SingleToken with invalid retry & empty retry
-        assert!(cmd.modal_dialog().is_none(), "getint must not open a dialog");
-        assert_eq!(cmd.input_kind(), InteractiveInputKind::SingleToken);
+        // 5. initget 1 + getint -> an integer step with invalid retry & empty retry
+        assert!(
+            cmd.modal_dialog().is_none(),
+            "getint must not open a dialog"
+        );
+        assert_eq!(
+            cmd.input_kind(),
+            InteractiveInputKind::Number(ocs_plugin_api::host::NumberKind::Integer)
+        );
         assert!(matches!(cmd.on_text_input("abc"), CommandStep::NeedPoint));
         assert!(cmd.modal_dialog().is_none());
-        assert_eq!(cmd.input_kind(), InteractiveInputKind::SingleToken);
+        assert_eq!(
+            cmd.input_kind(),
+            InteractiveInputKind::Number(ocs_plugin_api::host::NumberKind::Integer)
+        );
         assert!(matches!(cmd.on_enter(), CommandStep::NeedPoint));
         assert!(cmd.modal_dialog().is_none());
-        assert_eq!(cmd.input_kind(), InteractiveInputKind::SingleToken);
+        assert_eq!(
+            cmd.input_kind(),
+            InteractiveInputKind::Number(ocs_plugin_api::host::NumberKind::Integer)
+        );
         assert!(matches!(cmd.on_text_input("7"), CommandStep::NeedPoint));
 
-        // 6. initget 6 + getreal -> SingleToken with zero rejected
-        assert!(cmd.modal_dialog().is_none(), "getreal must not open a dialog");
-        assert_eq!(cmd.input_kind(), InteractiveInputKind::SingleToken);
+        // 6. initget 6 + getreal -> a real number step with zero rejected
+        assert!(
+            cmd.modal_dialog().is_none(),
+            "getreal must not open a dialog"
+        );
+        assert_eq!(
+            cmd.input_kind(),
+            InteractiveInputKind::Number(ocs_plugin_api::host::NumberKind::Real)
+        );
         assert!(matches!(cmd.on_text_input("0"), CommandStep::NeedPoint));
         assert!(cmd.modal_dialog().is_none());
-        assert_eq!(cmd.input_kind(), InteractiveInputKind::SingleToken);
+        assert_eq!(
+            cmd.input_kind(),
+            InteractiveInputKind::Number(ocs_plugin_api::host::NumberKind::Real)
+        );
         assert!(matches!(cmd.on_text_input("2.5"), CommandStep::NeedPoint));
 
         // 7. initget 1 keywords + getkword -> SingleToken with inline options prompt
@@ -13058,8 +13101,11 @@ TSP=" (rtos r 2 2) "|" (if ss "ss" "nil") "|" (if b "pt" "nil")))
                 WorkerMsg::Finished(r) => panic!("Unexpected early finish: {:?}", r),
             }
         };
-        // Text step
-        assert_eq!(cmd.input_kind(), InteractiveInputKind::SingleToken);
+        // Text step (a getreal: a real number step)
+        assert_eq!(
+            cmd.input_kind(),
+            InteractiveInputKind::Number(ocs_plugin_api::host::NumberKind::Real)
+        );
         assert!(!cmd.is_selection_gathering());
         let step = cmd.on_text_input("2");
         assert!(matches!(step, CommandStep::NeedPoint), "text step: {}", step_name(&step));
@@ -13739,7 +13785,7 @@ NEGF=empty"))
         assert!(with_attr >= 2, "copy with its attribute missing, inserts={}: {out}", inserts.len());
     }
 
-    /// Finding 291 (A): the stand-in handle an entmake gets inside an open BLOCK must not be read
+    /// The stand-in handle an entmake gets inside an open BLOCK must not be read
     /// as a dynamic-block property by the ActiveX layer.
     #[test]
     fn test_pending_stand_in_handle_is_not_a_dynamic_property() {
@@ -13757,7 +13803,7 @@ NEGF=empty"))
         assert!(!out.contains("DynamicBlockReferenceProperty"), "stand-in read as a property: {out}");
     }
 
-    /// Finding 291 (B): vla-copy of an INSERT that carries attributes copies the attributes and
+    /// Vla-copy of an INSERT that carries attributes copies the attributes and
     /// closes the sequence, so a later entmake is an ordinary one.
     #[test]
     fn test_vla_copy_of_attributed_insert_closes_sequence() {
@@ -14078,6 +14124,23 @@ NEGF=empty"))
             }
             other => panic!("Expected UpdateValues, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn synthetic_bridge_prefixes_are_distinct() {
+        let prefixes = [
+            PENDING_MAKE_PREFIX,
+            SEQEND_HANDLE_PREFIX,
+            lisp_cad::activex::VLA_SYNTHETIC_PREFIX,
+            lisp_cad::activex::VLA_TABLE_ITEM_PREFIX,
+            lisp_cad::activex::DICT_ROOT_HANDLE & 0xFF00_0000_0000_0000,
+            lisp_cad::activex::TABLE_OBJ_PREFIX,
+            lisp_cad::activex::DICT_OBJ_PREFIX,
+            lisp_cad::handle_space::DYN_PROPERTY,
+            lisp_cad::handle_space::REACTOR,
+        ];
+        let unique: std::collections::HashSet<u64> = prefixes.into_iter().collect();
+        assert_eq!(unique.len(), prefixes.len());
     }
 }
 

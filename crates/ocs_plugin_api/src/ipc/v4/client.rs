@@ -794,6 +794,18 @@ impl HostApi for V4PluginHostApi {
         }
     }
 
+    fn register_command_name(&mut self, name: &str) {
+        if let Err(e) = self.request(PluginRequest::RegisterCommandName(name.to_string())) {
+            eprintln!("[plugin] register_command_name failed: {e}");
+        }
+    }
+
+    fn unregister_command_name(&mut self, name: &str) {
+        if let Err(e) = self.request(PluginRequest::UnregisterCommandName(name.to_string())) {
+            eprintln!("[plugin] unregister_command_name failed: {e}");
+        }
+    }
+
     fn start_interactive(&mut self, command: Box<dyn InteractiveCommand>) {
         let id = self.next_command_id.get();
         self.next_command_id.set(id + 1);
@@ -1585,6 +1597,27 @@ impl HostApi for V4PluginHostApi {
             }
             Err(e) => {
                 eprintln!("[plugin] UpdatePanel request failed: {e}");
+                false
+            }
+        }
+    }
+
+    fn update_panel_values_extended(
+        &mut self,
+        panel_id: &str,
+        values: crate::dialog::UpdatePanelValues,
+    ) -> bool {
+        match self.request(PluginRequest::UpdatePanelValues {
+            panel_id: panel_id.to_string(),
+            values,
+        }) {
+            Ok(PluginResponse::PanelUpdated(b)) => b,
+            Ok(other) => {
+                eprintln!("[plugin] unexpected UpdatePanelValues response: {other:?}");
+                false
+            }
+            Err(e) => {
+                eprintln!("[plugin] UpdatePanelValues request failed: {e}");
                 false
             }
         }
