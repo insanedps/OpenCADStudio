@@ -259,6 +259,20 @@ impl V4Connection {
             send(stream, &HostToPluginV4::Request { id, payload: req })?;
         }
 
+        // Requests parked by `drain_requests` before this call (another
+        // tab's, #4511) would otherwise wait for a drain that cannot run
+        // while this call holds `call_lock`; the plugin may be blocked on
+        // one of them and never read this request.
+        let parked: Vec<DeferredRequest> = self
+            .deferred
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect();
+        for (rid, tab_id, payload) in parked {
+            self.serve_nested_during_call(host, rid, tab_id, payload, on_start_interactive)?;
+        }
+
         let incoming = self.incoming.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -323,42 +337,13 @@ impl V4Connection {
                     // communicates (including periodic keep-alive heartbeats
                     // while paused in an interactive debugger).
                     deadline = Instant::now() + timeout;
-                    let current_tab_id = host.tab_id();
-                    if matches!(*payload, PluginRequest::GetTabId)
-                        || tab_id.is_none_or(|request_tab| {
-                            request_tab == current_tab_id || current_tab_id == 0
-                        })
-                    {
-                        self.respond_to_plugin_request(host, rid, payload, on_start_interactive)?;
-                    } else {
-                        // Deferring here causes a cycle: the runner waits for this
-                        // nested response before answering Dispatch, while this call
-                        // holds call_lock and blocks drain_requests from servicing
-                        // the deferred queue. Wrong-tab execution is forbidden, so
-                        // refuse the nested request and let the runner proceed.
-                        let requested_tab =
-                            tab_id.expect("an unserviceable foreign-tab request has a tab id");
-                        let response = PluginResponse::Error(format!(
-                            "nested plugin request for tab {requested_tab} cannot be served inline \
-                             while the host dispatches to tab {current_tab_id}; send it again \
-                             after that dispatch returns"
-                        ));
-                        let mut writer =
-                            self.shared.writer.lock().unwrap_or_else(|e| e.into_inner());
-                        let stream = writer.as_mut().ok_or_else(|| {
-                            PluginError::Io(std::io::Error::new(
-                                std::io::ErrorKind::NotConnected,
-                                "V4 connection is shut down",
-                            ))
-                        })?;
-                        send(
-                            stream,
-                            &HostToPluginV4::Response {
-                                id: rid,
-                                payload: response,
-                            },
-                        )?;
-                    }
+                    self.serve_nested_during_call(
+                        host,
+                        rid,
+                        tab_id,
+                        payload,
+                        on_start_interactive,
+                    )?;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     eprintln!(
@@ -674,7 +659,9 @@ impl V4Connection {
                     payload,
                 }) => {
                     served += 1;
-                    if tab_id.is_none_or(|request_tab| request_tab == current_tab_id) {
+                    if matches!(*payload, PluginRequest::GetTabId)
+                        || tab_id.is_none_or(|request_tab| request_tab == current_tab_id)
+                    {
                         self.respond_to_plugin_request(host, id, payload, on_start_interactive)?;
                     } else {
                         park_bounded(
@@ -904,6 +891,53 @@ impl V4Connection {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_empty()
+    }
+
+    /// Answer one plugin request that reaches the host while it waits in
+    /// [`Self::call`]: serve it when it belongs to the dispatching tab (or
+    /// asks only for the tab id), refuse it otherwise. Never leave it
+    /// waiting: the plugin may need this answer before it can answer the call.
+    fn serve_nested_during_call(
+        &self,
+        host: &mut dyn HostApi,
+        rid: u64,
+        tab_id: Option<u64>,
+        payload: Box<PluginRequest>,
+        on_start_interactive: &mut dyn FnMut(u64),
+    ) -> Result<(), PluginError> {
+        let current_tab_id = host.tab_id();
+        if matches!(*payload, PluginRequest::GetTabId)
+            || tab_id.is_none_or(|request_tab| request_tab == current_tab_id || current_tab_id == 0)
+        {
+            self.respond_to_plugin_request(host, rid, payload, on_start_interactive)?;
+        } else {
+            // Deferring here causes a cycle: the runner waits for this
+            // nested response before answering Dispatch, while this call
+            // holds call_lock and blocks drain_requests from servicing
+            // the deferred queue. Wrong-tab execution is forbidden, so
+            // refuse the nested request and let the runner proceed.
+            let requested_tab = tab_id.expect("an unserviceable foreign-tab request has a tab id");
+            let response = PluginResponse::Error(format!(
+                "nested plugin request for tab {requested_tab} cannot be served inline \
+                 while the host dispatches to tab {current_tab_id}; send it again \
+                 after that dispatch returns"
+            ));
+            let mut writer = self.shared.writer.lock().unwrap_or_else(|e| e.into_inner());
+            let stream = writer.as_mut().ok_or_else(|| {
+                PluginError::Io(std::io::Error::new(
+                    std::io::ErrorKind::NotConnected,
+                    "V4 connection is shut down",
+                ))
+            })?;
+            send(
+                stream,
+                &HostToPluginV4::Response {
+                    id: rid,
+                    payload: response,
+                },
+            )?;
+        }
+        Ok(())
     }
 
     fn respond_to_plugin_request(
@@ -2185,6 +2219,116 @@ mod tests {
         let _ = done_tx.send(());
         runner.join().expect("runner thread finished");
         std::env::remove_var("OCS_PLUGIN_CALL_TIMEOUT_SECS");
+        restore_test_env();
+    }
+
+    #[test]
+    fn v4_drain_answers_foreign_tab_get_tab_id() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_test_env();
+        let (host_stream, mut runner_stream) = connect_pair();
+        let handler: Arc<dyn Fn(Option<u64>, PluginNotification) + Send + Sync> =
+            Arc::new(|_, _| {});
+        let conn = V4Connection::new(host_stream, handler, None).unwrap();
+
+        // A keep-alive stamped with the tab of an earlier dispatch: it asks
+        // for nothing tab-bound, so parking it until that tab is active
+        // again (#4511) only blocks the plugin.
+        send(
+            &mut runner_stream,
+            &PluginToHostV4::Request {
+                id: 41,
+                tab_id: Some(1),
+                payload: PluginRequest::GetTabId,
+            },
+        )
+        .unwrap();
+
+        let mut host = DummyHost::with_tab_id(2);
+        // The reader thread delivers the frame asynchronously; drain for a
+        // while (the fixed path answers it on the first drain that sees it).
+        for _ in 0..50 {
+            conn.drain_requests(&mut host, &mut |_| {}).unwrap();
+            if !conn.deferred.lock().unwrap().is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            conn.deferred.lock().unwrap().is_empty(),
+            "a foreign-tab GetTabId must not be parked"
+        );
+        match recv::<HostToPluginV4>(&mut runner_stream).unwrap() {
+            HostToPluginV4::Response {
+                id: 41,
+                payload: PluginResponse::TabId(2),
+            } => {}
+            other => panic!("unexpected reply: {other:?}"),
+        }
+        restore_test_env();
+    }
+
+    #[test]
+    fn v4_call_answers_requests_parked_before_it() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_test_env();
+        // Without the fix the call waits for the plugin, which waits for an
+        // answer to its parked request: the bounded timeout fails the test.
+        std::env::set_var("OCS_PLUGIN_CALL_TIMEOUT_SECS", "1");
+        let (host_stream, mut runner_stream) = connect_pair();
+        let handler: Arc<dyn Fn(Option<u64>, PluginNotification) + Send + Sync> =
+            Arc::new(|_, _| {});
+        let conn = V4Connection::new(host_stream, handler, None).unwrap();
+        conn.deferred.lock().unwrap().push_back((
+            77,
+            Some(1),
+            Box::new(PluginRequest::PushInfo("other tab".to_string())),
+        ));
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+
+        let runner = thread::spawn(move || {
+            let HostToPluginV4::Request { id, .. } =
+                recv::<HostToPluginV4>(&mut runner_stream).unwrap()
+            else {
+                panic!("expected the Dispatch request")
+            };
+            // The plugin answers Dispatch only after its earlier request.
+            match recv::<HostToPluginV4>(&mut runner_stream).unwrap() {
+                HostToPluginV4::Response {
+                    id: 77,
+                    payload: PluginResponse::Error(message),
+                } => assert!(message.contains("tab 1"), "{message}"),
+                other => panic!("unexpected reply to the parked request: {other:?}"),
+            }
+            send(
+                &mut runner_stream,
+                &PluginToHostV4::Response {
+                    id,
+                    payload: HostResponse::Bool(true),
+                },
+            )
+            .unwrap();
+            let _ = done_rx.recv_timeout(Duration::from_secs(10));
+        });
+
+        let mut host = DummyHost::with_tab_id(2);
+        let resp = conn
+            .call(
+                &mut host,
+                HostRequest::Dispatch {
+                    cmd: "AFTER_PARKED".to_string(),
+                },
+                &mut |_| {},
+            )
+            .expect("the parked request must not block Dispatch");
+        assert!(matches!(resp, HostResponse::Bool(true)));
+        assert!(conn.deferred.lock().unwrap().is_empty());
+        assert!(
+            host.take_push_info().is_empty(),
+            "a foreign-tab request must not run on the current tab"
+        );
+        let _ = done_tx.send(());
+        runner.join().unwrap();
         restore_test_env();
     }
 }
