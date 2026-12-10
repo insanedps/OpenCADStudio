@@ -549,6 +549,9 @@ pub struct ModelSpaceThemeConfig {
     pub selection_crossing_color: u8,
     /// SELECTIONEFFECTCOLOR: ACI index for selected entities highlight (0 = Theme Primary, 1..=255 = ACI).
     pub selection_highlight_color: u8,
+    /// ACI index of the rollover (hover) highlight (0 = the default orange,
+    /// 1..=255 = ACI).
+    pub hover_highlight_color: u8,
     /// VSEDGECOLOR: the edge colour of the shaded-with-edges modes
     /// (`None`: black).
     pub edge_color: Option<[u8; 3]>,
@@ -702,6 +705,7 @@ impl Default for ModelSpaceThemeConfig {
             selection_window_color: 0,
             selection_crossing_color: 0,
             selection_highlight_color: 0,
+            hover_highlight_color: 0,
             edge_color: None,
             edge_smooth: 1.0,
             occluded_edges: false,
@@ -763,6 +767,12 @@ impl ModelSpaceThemeConfig {
             rgb[2] as f32 / 255.0,
             1.0,
         ]
+    }
+
+    /// The rollover (hover) highlight colour: `None` for the default orange.
+    pub fn resolve_hover_rgb(&self) -> Option<(u8, u8, u8)> {
+        document::types::aci_table::aci_to_rgb(self.hover_highlight_color)
+            .filter(|_| self.hover_highlight_color != 0)
     }
 
     /// Resolve active selection highlight overlay color as [f32; 4].

@@ -1538,7 +1538,7 @@ impl Pipeline {
         let (mut selected_circles, mut selected_ellipses, selected_regular, selected_blocks) =
             Self::classify_highlight_wires(selected_shapes, selected_tint, depth_map);
         let (hover_circles, hover_ellipses, hover_regular, hover_blocks) =
-            Self::classify_highlight_wires(&hover_wires, Some(WireModel::HOVER), depth_map);
+            Self::classify_highlight_wires(&hover_wires, Some(WireModel::hover()), depth_map);
         selected_circles.extend(hover_circles);
         selected_ellipses.extend(hover_ellipses);
 
@@ -1581,7 +1581,7 @@ impl Pipeline {
             device,
             queue,
             &hover_regular,
-            WireModel::HOVER,
+            WireModel::hover(),
             depth_map,
             annotation_context_wires,
             lent,
@@ -1609,7 +1609,7 @@ impl Pipeline {
             queue,
             &hover_blocks,
             depth_map,
-            Some(WireModel::HOVER),
+            Some(WireModel::hover()),
             wire_gpu::BlockWireTarget {
                 const_bgl: &self.block_wire_const_bgl,
                 mode: self.block_wire_mode,
@@ -1721,7 +1721,7 @@ analytic={:.1} regular={:.1} blocks={:.1}",
             push(
                 &self.wire_handle_index,
                 h.value(),
-                WireModel::HOVER,
+                WireModel::hover(),
                 wires,
                 &mut out,
                 &mut hover_blocks,
@@ -1731,7 +1731,7 @@ analytic={:.1} regular={:.1} blocks={:.1}",
             let tint = if wire.selected {
                 selected_tint.unwrap_or(WireModel::SELECTED)
             } else {
-                WireModel::HOVER
+                WireModel::hover()
             };
             if !wire.selected || selected_tint.is_some() {
                 for vertex in &wire.text_verts {
@@ -1761,7 +1761,7 @@ analytic={:.1} regular={:.1} blocks={:.1}",
             queue,
             &hover_blocks,
             depth_map,
-            Some(WireModel::HOVER),
+            Some(WireModel::hover()),
         ));
         self.block_text_highlight_gpu = block_gpu;
         if let Some(started) = perf_started {
