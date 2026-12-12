@@ -1718,17 +1718,21 @@ pub(super) fn position_canvas_overlay_clamped<'a>(
         offset,
         passive: false,
         placed: None,
+        grow: 0.0,
     })
 }
 
 /// As [`position_canvas_overlay_clamped`], fitted once: the spot is kept in
 /// `placed` and later layouts reuse it, moving the panel only as far as it
-/// must to stay inside the safe area.
+/// must to stay inside the safe area. `grow` is how much taller the panel
+/// can become while open (its tallest submenu): the first fit leaves room
+/// for it, so opening a submenu never moves the panel.
 pub(super) fn position_canvas_overlay_placed<'a>(
     anchor: iced::Point,
     bottom_inset: f32,
     offset: Vector,
     placed: MenuPlacement,
+    grow: f32,
     panel: Element<'a, Message>,
 ) -> Element<'a, Message> {
     Element::new(ClampedPin {
@@ -1739,6 +1743,7 @@ pub(super) fn position_canvas_overlay_placed<'a>(
         offset,
         passive: false,
         placed: Some(placed),
+        grow: grow.max(0.0),
     })
 }
 
@@ -1757,6 +1762,7 @@ pub(super) fn position_canvas_overlay_near_cursor<'a>(
         offset: Vector::ZERO,
         passive: false,
         placed: None,
+        grow: 0.0,
     })
 }
 
@@ -1782,6 +1788,7 @@ pub(super) fn grip_tip_overlay<'a>(
         offset: Vector::ZERO,
         passive: true,
         placed: None,
+        grow: 0.0,
     })
 }
 
@@ -1824,6 +1831,7 @@ pub(super) fn measurement_overlay<'a>(
         offset: Vector::ZERO,
         passive: true,
         placed: None,
+        grow: 0.0,
     })
 }
 
@@ -1838,6 +1846,8 @@ struct ClampedPin<'a> {
     passive: bool,
     /// Where the popup was first fitted: once set, it stays there.
     placed: Option<MenuPlacement>,
+    /// Height the popup may still gain while open, left free at the first fit.
+    grow: f32,
 }
 
 impl Widget<Message, Theme, iced::Renderer> for ClampedPin<'_> {
@@ -1908,10 +1918,15 @@ impl Widget<Message, Theme, iced::Renderer> for ClampedPin<'_> {
         // A placed popup keeps its first spot, moved only as far as needed
         // to stay inside the safe area (#194: it jumped when the
         // notifications above the command line faded or a submenu opened).
+        // The first fit leaves room below for the tallest submenu (#334:
+        // opened near the bottom, the grown menu was pushed up under the
+        // pointer, so the next click landed on another row).
         let (x, y) = match self.placed.as_ref() {
             Some(placed) => match placed.get() {
                 Some(at) => (at.x.min(max_x).max(MARGIN), at.y.min(max_y).max(MARGIN)),
                 None => {
+                    let room = (max_y - self.grow).max(MARGIN);
+                    let y = if y > room { room } else { y };
                     placed.set(Some(iced::Point::new(x, y)));
                     (x, y)
                 }
@@ -2170,7 +2185,14 @@ pub(super) fn viewport_context_menu_overlay(
         -MENU_CURSOR_INSET_X,
         -(menu.default_row_y() + MENU_ROW_H * 0.5),
     );
-    position_canvas_overlay_placed(pos, bottom_inset, offset, placed, panel.into())
+    position_canvas_overlay_placed(
+        pos,
+        bottom_inset,
+        offset,
+        placed,
+        menu.tallest_height() - menu.height(),
+        panel.into(),
+    )
 }
 
 /// The right-click menu turned into its editor, where it was, drawn as
@@ -3862,6 +3884,10 @@ mod placed_tests {
     /// Top edge of a 100-wide `height`-tall popup anchored at (200, 420) in an
     /// 800x600 drawing whose command line takes `inset` at the bottom.
     fn popup_top(placed: &MenuPlacement, inset: f32, height: f32) -> f32 {
+        popup_top_growing(placed, inset, height, 0.0)
+    }
+
+    fn popup_top_growing(placed: &MenuPlacement, inset: f32, height: f32, grow: f32) -> f32 {
         use iced::futures::executor::block_on;
         use iced_test::core::renderer::Headless;
         let _guard = crate::headless_ui_lock();
@@ -3875,6 +3901,7 @@ mod placed_tests {
             inset,
             Vector::new(0.0, -20.0),
             placed.clone(),
+            grow,
             Space::new().width(100.0).height(height).into(),
         );
         let mut tree = widget::Tree::new(&popup);
@@ -3908,6 +3935,17 @@ mod placed_tests {
             popup_top(&placed, 34.0, 350.0),
             600.0 - 34.0 - 4.0 - 350.0,
             "too tall: moved up only as far as needed"
+        );
+
+        // Opened near the bottom with a 200-tall submenu to come: the first
+        // fit leaves room for it, so opening the submenu keeps the menu put.
+        let placed = MenuPlacement::default();
+        let first = popup_top_growing(&placed, 34.0, 150.0, 200.0);
+        assert_eq!(first, 600.0 - 34.0 - 4.0 - 350.0, "room for the submenu");
+        assert_eq!(
+            popup_top_growing(&placed, 34.0, 350.0, 0.0),
+            first,
+            "the submenu opened and the menu did not move"
         );
 
         let mut menu = SelectionMenu::default();
