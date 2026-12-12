@@ -55,21 +55,50 @@ fn arrows(wires: &[WireModel]) -> Vec<Arrow> {
 
 /// The base to cut a run end `p` (next point `q`) at, if it starts at an
 /// arrow's tip and runs back through the arrow's body past its base.
-fn cut_at(p: DVec3, q: DVec3, arrows: &[Arrow]) -> Option<DVec3> {
+/// A run that leaves an arrow's tip along the arrow is cut where it crosses
+/// the arrow's base: `order` walks the run from that end inward. A straight
+/// line is cut at the base itself; an arc (a run of short chords, as an
+/// angular dimension's block stores it) at the chord that crosses the base
+/// line. Returns the points to move and where to.
+fn cut_run(at: &dyn Fn(usize) -> DVec3, order: &[usize], arrows: &[Arrow]) -> Option<(Vec<usize>, DVec3)> {
+    let p0 = at(*order.first()?);
+    let p1 = at(*order.get(1)?);
     arrows.iter().find_map(|arrow| {
         let body = arrow.base - arrow.tip;
         let len = body.length();
-        if (p - arrow.tip).length() > len * 1e-3 {
+        if (p0 - arrow.tip).length() > len * 1e-3 {
             return None;
         }
-        let run = q - p;
-        let run_len = run.length();
-        (run_len > len && run.dot(body) >= 0.999 * run_len * len).then_some(arrow.base)
+        let dir = body / len;
+        let first = p1 - p0;
+        let first_len = first.length();
+        if first_len <= 1e-12 || first.dot(dir) < 0.95 * first_len {
+            return None;
+        }
+        let mut before = (p0 - arrow.tip).dot(dir);
+        for k in 1..order.len() {
+            let q = at(order[k]);
+            let along = (q - arrow.tip).dot(dir);
+            if along < before - len * 1e-6 {
+                // Turning back before the base: not a line under this arrow.
+                return None;
+            }
+            if along >= len {
+                if k == 1 && along <= len * (1.0 + 1e-9) {
+                    // Ends at the base already: nothing to cut.
+                    return None;
+                }
+                let prev = at(order[k - 1]);
+                let t = ((len - before) / (along - before)).clamp(0.0, 1.0);
+                let cut = if k == 1 { arrow.base } else { prev + (q - prev) * t };
+                return Some((order[..k].to_vec(), cut));
+            }
+            before = along;
+        }
+        None
     })
 }
 
-/// Cuts the lines of an expanded dimension picture block at the bases of its
-/// filled arrowheads (see the module doc).
 pub fn trim_block_lines_at_arrow_bases(wires: &mut [WireModel]) {
     if crate::display::dim_geom::keeps_lines_to_tip() {
         return;
@@ -100,11 +129,17 @@ pub fn trim_block_lines_at_arrow_bases(wires: &mut [WireModel]) {
                 }
                 let end = i - 1;
                 if end > start {
-                    if let Some(base) = cut_at(at(start), at(start + 1), &arrows) {
-                        cuts.push((start, base));
-                    }
-                    if let Some(base) = cut_at(at(end), at(end - 1), &arrows) {
-                        cuts.push((end, base));
+                    let forward: Vec<usize> = (start..=end).collect();
+                    let backward: Vec<usize> = (start..=end).rev().collect();
+                    let head = cut_run(&at, &forward, &arrows);
+                    let tail = cut_run(&at, &backward, &arrows);
+                    let head_len = head.as_ref().map_or(0, |(moved, _)| moved.len());
+                    let tail_len = tail.as_ref().map_or(0, |(moved, _)| moved.len());
+                    // Both ends cut only while the cuts leave the run between them.
+                    if head_len + tail_len < forward.len() {
+                        for (moved, cut) in head.into_iter().chain(tail) {
+                            cuts.extend(moved.into_iter().map(|index| (index, cut)));
+                        }
                     }
                 }
             }
@@ -223,6 +258,65 @@ mod tests {
                 "a line ends at the base {:?}",
                 arrow.base
             );
+        }
+    }
+
+    /// An angular dimension's stored arc (short chords) stops at the base of
+    /// each arrowhead instead of running on to the tip.
+    #[test]
+    fn a_stored_angular_dimension_arc_stops_at_the_arrow_base() {
+        use document::entities::DimensionAngular3Pt;
+        for origin in [Vector3::ZERO, Vector3::new(500_000.0, 4_800_000.0, 0.0)] {
+            let mut document = Document::new();
+            let p = |x: f64, y: f64| Vector3::new(origin.x + x, origin.y + y, 0.0);
+            let (s, c) = 45f64.to_radians().sin_cos();
+            let dim = DimensionAngular3Pt {
+                angle_vertex: p(0.0, 0.0),
+                // A small arc: its chords are shorter than the arrows.
+                first_point: p(4.0, 0.0),
+                second_point: p(0.0, 4.0),
+                definition_point: p(2.0 * c, 2.0 * s),
+                ..Default::default()
+            };
+            let handle = document
+                .add_entity(EntityType::Dimension(Box::new(Dimension::Angular3Pt(dim))))
+                .unwrap();
+            crate::scene::explode::bake_dimension_blocks(&mut document);
+            let wires = tessellate(&document, handle);
+            let arrows = arrows(&wires);
+            assert_eq!(arrows.len(), 2, "two filled arrowheads in the block");
+            let lines = segments(&wires);
+            for arrow in &arrows {
+                let axis = arrow.base - arrow.tip;
+                let len = axis.length();
+                let dir = axis / len;
+                for s in &lines {
+                    // Extension lines meet the tip across the arrow: only
+                    // runs along it count.
+                    let run = s.1 - s.0;
+                    if run.length() <= 1e-12 || run.dot(dir).abs() < 0.5 * run.length() {
+                        continue;
+                    }
+                    // The arrowhead's own outline stays within it.
+                    if (s.0 - arrow.tip).length() < len * 1.1 && (s.1 - arrow.tip).length() < len * 1.1 {
+                        continue;
+                    }
+                    for q in [s.0, s.1] {
+                        let along = (q - arrow.tip).dot(dir);
+                        let off = (q - arrow.tip - dir * along).length();
+                        assert!(
+                            !(along < len * 0.97 && along > -len * 0.01 && off < len * 0.2),
+                            "the arc has a point {q:?} under the arrow at {:?}",
+                            arrow.tip
+                        );
+                    }
+                }
+                assert!(
+                    lines.iter().any(|s| [s.0, s.1].iter().any(|q| (*q - arrow.base).length() < len * 0.05)),
+                    "the arc reaches the base {:?}",
+                    arrow.base
+                );
+            }
         }
     }
 
