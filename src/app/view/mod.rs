@@ -5650,10 +5650,9 @@ fn start_page_content<'a>(
     templates: Option<&'a [std::path::PathBuf]>,
     shown: StartPanels,
 ) -> Element<'a, Message> {
+    // Alex's test builds: no Tutorials / Discussions / Supporters, no product name.
+    let shown = StartPanels { tutorials: false, discussions: false, ..shown };
     let show_recent = shown.recent;
-    let headline = text("Open CAD Studio")
-        .size(crate::ui::style::start_metrics::HEADLINE)
-        .style(start_primary_style);
 
     // Plain outlined button (Open / New / Help / Contribute).
     let outline_btn = |label: String, msg: Message| {
@@ -5872,8 +5871,6 @@ fn start_page_content<'a>(
 
     let content = column![
         Space::new().height(iced::Length::Fixed(28.0)),
-        container(headline).center_x(Fill),
-        Space::new().height(iced::Length::Fixed(22.0)),
         container(primary_row).center_x(Fill),
         Space::new().height(iced::Length::Fixed(crate::ui::style::start_metrics::GAP_L)),
         container(secondary_row).center_x(Fill),
@@ -5902,7 +5899,7 @@ fn start_page_content<'a>(
     let recent_min_w = if centre { panel_w * 2.0 } else { panel_w };
     let panel_widths = [recent_min_w, panel_w, panel_w, panel_w];
     // A panel hidden in Options takes no room.
-    let mut panel_visible = [show_recent, shown.tutorials, shown.discussions, true];
+    let mut panel_visible = [show_recent, shown.tutorials, shown.discussions, false];
     let required_width = |visible: &[bool; 4]| {
         let visible_panels = visible.iter().filter(|&&shown| shown).count();
         welcome_wide_min
@@ -6347,12 +6344,7 @@ fn start_page_content<'a>(
                 .chain([
                     tab_btn(crate::tr!("start", "welcome"), super::StartSection::Welcome).into(),
                 ])
-                .chain(discussions_tab)
-                .chain([tab_btn(
-                    crate::tr!("start", "supporters"),
-                    super::StartSection::Supporters,
-                )
-                .into()]),
+                .chain(discussions_tab),
         )
         .spacing(crate::ui::style::start_metrics::GAP)
         .align_y(iced::Center)
@@ -6378,11 +6370,10 @@ fn start_page_content<'a>(
                 .height(Fill)
                 .center_x(Fill)
                 .into(),
-            (super::StartSection::Supporters, _) => container(supporters)
-                .width(Fill)
-                .height(Fill)
-                .center_x(Fill)
-                .into(),
+            (super::StartSection::Supporters, _) => {
+                let _ = supporters;
+                welcome.into()
+            }
         };
         column![
             container(tab_bar).center_x(Fill),
