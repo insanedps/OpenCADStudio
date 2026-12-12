@@ -59,9 +59,10 @@ fn last_rotation() -> f64 {
     LAST_ROTATION.with(|value| *value).lock().map(|r| *r).unwrap_or(0.0)
 }
 
-/// The Unit option's index for the drawing's INSUNITS.
+/// The Unit option's index for the drawing's INSUNITS (INSUNITSDEFTARGET
+/// when INSUNITS is 0).
 fn unit_for_insunits(insunits: i16) -> usize {
-    match insunits {
+    match super::insert_block::target_units(insunits) {
         4 => 0,
         5 => 1,
         6 => 2,
