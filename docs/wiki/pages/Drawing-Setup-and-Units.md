@@ -38,6 +38,10 @@ Whatever format is set, you can type values in it: `5'-6 1/2"` in architectural 
 
 A side with no units (Unitless) is not converted. To give it units, set [`INSUNITSDEFSOURCE`](INSUNITSDEFSOURCE-System-Variable) for inserted content and [`INSUNITSDEFTARGET`](INSUNITSDEFTARGET-System-Variable) for the current drawing, or **Options** › **User Preferences** › **Insertion scale**. Both are 0 by default, so a unitless block keeps its size.
 
+## Imperial and metric drawings
+
+A drawing records whether it is imperial or metric (MEASUREMENT: 0 imperial, 1 metric). A new drawing is metric. A drawing from an imperial template or user can be imperial. In an imperial drawing, a new hatch uses each pattern at its size in inches, so a pattern looks the same at scale 1 in both kinds of drawing. The ISO patterns keep their millimetre size.
+
 ## Converting a drawing
 
 `DWGUNITS` converts the drawing to another unit: it changes the unit label **and** scales the geometry, so a drawing in inches becomes the same drawing in millimetres. Use it when you really want the numbers to change.

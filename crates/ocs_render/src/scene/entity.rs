@@ -3232,7 +3232,9 @@ impl Scene {
         } else {
             let pat_name = &dxf.pattern.name;
             if let Some(entry) = crate::scene::model::hatch_patterns::find(pat_name) {
-                entry.gpu.clone()
+                // A hatch with no stored lines is drawn from the catalog at
+                // its size in the current drawing, imperial or metric.
+                crate::scene::model::hatch_patterns::drawing_pattern(entry)
             } else if matches!(
                 dxf.pattern_type,
                 document::entities::hatch::HatchPatternType::UserDefined
