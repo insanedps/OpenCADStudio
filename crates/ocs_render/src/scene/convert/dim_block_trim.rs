@@ -116,7 +116,7 @@ fn cut_for(points: &[DVec3], spans: &[(usize, usize)], arrow: &Arrow) -> Option<
         moved.push(to);
         before = along;
         let at = points[to];
-        let (k, next_from, next_to) = spans.iter().enumerate().find_map(|(k, &(i, j))| {
+        let next = spans.iter().enumerate().find_map(|(k, &(i, j))| {
             if k == used {
                 return None;
             }
@@ -127,7 +127,15 @@ fn cut_for(points: &[DVec3], spans: &[(usize, usize)], arrow: &Arrow) -> Option<
             } else {
                 None
             }
-        })?;
+        });
+        let Some((k, next_from, next_to)) = next else {
+            // The curve ends under the arrow (a short arc cut for its text):
+            // all of it is hidden there. A short straight line on the
+            // arrow's axis is kept; an arc's chord leaves the tip at an angle.
+            let off = (first - dir * first.dot(dir)).length();
+            let curved = moved.len() >= 4 || off > 1e-3 * first.length();
+            return curved.then_some((moved, arrow.base));
+        };
         used = k;
         from = next_from;
         to = next_to;
@@ -150,13 +158,20 @@ pub fn trim_block_lines_at_arrow_bases(wires: &mut [WireModel]) {
         let mut cuts: Vec<(usize, DVec3)> = Vec::new();
         {
             let n = wire.points.len();
-            let points: Vec<DVec3> = (0..n).map(|i| join(wire.points[i], wire.points_low.get(i))).collect();
+            let mut points: Vec<DVec3> = (0..n).map(|i| join(wire.points[i], wire.points_low.get(i))).collect();
             let spans: Vec<(usize, usize)> = (1..n)
                 .filter(|&i| !wire.points[i - 1][0].is_nan() && !wire.points[i][0].is_nan())
                 .map(|i| (i - 1, i))
                 .collect();
+            // More than one line can leave a tip (an arc split for its text,
+            // or run on past arrows drawn outside); each cut moves its points
+            // off the tip.
             for arrow in &arrows {
-                if let Some((moved, cut)) = cut_for(&points, &spans, arrow) {
+                for _ in 0..4 {
+                    let Some((moved, cut)) = cut_for(&points, &spans, arrow) else { break };
+                    for &index in &moved {
+                        points[index] = cut;
+                    }
                     cuts.extend(moved.into_iter().map(|index| (index, cut)));
                 }
             }
@@ -345,5 +360,90 @@ mod tests {
     #[test]
     fn a_stored_dimension_block_line_stops_at_the_arrow_base_far_from_the_origin() {
         check(Vector3::new(500_000.0, 4_800_000.0, 0.0));
+    }
+}
+#[cfg(test)]
+mod angular_arc_tests {
+    use super::*;
+    use document::entities::{Dimension, DimensionAngular2Ln, DimensionAngular3Pt};
+    use document::types::Vector3;
+    use document::{Document, EntityType};
+    use std::collections::HashSet;
+
+    /// Well inside a filled arrowhead: past its tip, short of its base and
+    /// clear of its outline edges.
+    fn under(p: DVec3, a: &Arrow) -> bool {
+        let axis = a.base - a.tip;
+        let len = axis.length();
+        let dir = axis / len;
+        let along = (p - a.tip).dot(dir);
+        let half = (a.corners[0] - a.base).length();
+        let off = (p - a.tip - dir * along).length();
+        along > len * 0.05 && along < len * 0.95 && off < half * along / len * 0.9
+    }
+
+    fn angular(r: f64, sweep: f64, two_lines: bool) -> Dimension {
+        let (s, c) = sweep.to_radians().sin_cos();
+        let (hs, hc) = (sweep / 2.0).to_radians().sin_cos();
+        if two_lines {
+            let mut d = DimensionAngular2Ln::default();
+            d.second_point = Vector3::new(2.0 * r, 0.0, 0.0);
+            d.definition_point = Vector3::new(2.0 * r * c, 2.0 * r * s, 0.0);
+            d.dimension_arc = Vector3::new(r * hc, r * hs, 0.0);
+            d.base.definition_point = d.definition_point;
+            d.base.text_middle_point = d.dimension_arc;
+            Dimension::Angular2Ln(d)
+        } else {
+            let mut d = DimensionAngular3Pt {
+                first_point: Vector3::new(2.0 * r, 0.0, 0.0),
+                second_point: Vector3::new(2.0 * r * c, 2.0 * r * s, 0.0),
+                definition_point: Vector3::new(r * hc, r * hs, 0.0),
+                ..Default::default()
+            };
+            // The text on the arc, as the command places it.
+            d.base.text_middle_point = d.definition_point;
+            Dimension::Angular3Pt(d)
+        }
+    }
+
+    /// No arc point lies under an arrowhead, whatever the arc's size against
+    /// the arrows: drawn by OCS (its arc comes as one run per chord) or from
+    /// a stored block, with the arc split for its text or run on past arrows
+    /// drawn outside (two lines then leave the same tip).
+    #[test]
+    fn an_angular_arc_never_runs_under_its_arrows() {
+        for stored in [false, true] {
+            for two_lines in [false, true] {
+                for r in [0.5f64, 1.0, 2.0, 5.0, 20.0, 100.0, 1000.0] {
+                    for sweep in [10f64, 30.0, 55.0, 90.0, 150.0] {
+                        let mut document = Document::new();
+                        let dim = angular(r, sweep, two_lines);
+                        let h = document.add_entity(EntityType::Dimension(Box::new(dim))).unwrap();
+                        if stored {
+                            crate::scene::explode::bake_dimension_blocks(&mut document);
+                        }
+                        let e = document.get_entity(h).unwrap().clone();
+                        let wires = crate::scene::tessellate_entity(
+                            &document, &HashSet::default(), None, [0.0, 0.0, 0.0, 1.0], 1.0,
+                            None, &e, None, None, None, None, &HashSet::default(),
+                        );
+                        let arrows = arrows(&wires);
+                        assert_eq!(arrows.len(), 2, "stored {stored} 2-line {two_lines} r {r} sweep {sweep}");
+                        for w in &wires {
+                            for i in 0..w.points.len() {
+                                if w.points[i][0].is_nan() {
+                                    continue;
+                                }
+                                let p = join(w.points[i], w.points_low.get(i));
+                                assert!(
+                                    !arrows.iter().any(|a| under(p, a)),
+                                    "point {p:?} under an arrow: stored {stored} 2-line {two_lines} r {r} sweep {sweep}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
