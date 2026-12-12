@@ -12,6 +12,8 @@ use glam::DVec3;
 struct Arrow {
     tip: DVec3,
     base: DVec3,
+    /// The two base corners: the arrowhead's own outline runs to them.
+    corners: [DVec3; 2],
 }
 
 fn join(high: [f32; 3], low: Option<[f32; 3]>) -> DVec3 {
@@ -35,7 +37,8 @@ fn arrow_of(corners: [DVec3; 3]) -> Option<Arrow> {
     }
     let tip = corners[short];
     let base = (corners[(short + 1) % 3] + corners[(short + 2) % 3]) * 0.5;
-    ((base - tip).length() > 1e-12).then_some(Arrow { tip, base })
+    let pair = [corners[(short + 1) % 3], corners[(short + 2) % 3]];
+    ((base - tip).length() > 1e-12).then_some(Arrow { tip, base, corners: pair })
 }
 
 fn arrows(wires: &[WireModel]) -> Vec<Arrow> {
@@ -55,48 +58,81 @@ fn arrows(wires: &[WireModel]) -> Vec<Arrow> {
 
 /// The base to cut a run end `p` (next point `q`) at, if it starts at an
 /// arrow's tip and runs back through the arrow's body past its base.
-/// A run that leaves an arrow's tip along the arrow is cut where it crosses
-/// the arrow's base: `order` walks the run from that end inward. A straight
-/// line is cut at the base itself; an arc (a run of short chords, as an
-/// angular dimension's block stores it) at the chord that crosses the base
-/// line. Returns the points to move and where to.
-fn cut_run(at: &dyn Fn(usize) -> DVec3, order: &[usize], arrows: &[Arrow]) -> Option<(Vec<usize>, DVec3)> {
-    let p0 = at(*order.first()?);
-    let p1 = at(*order.get(1)?);
-    arrows.iter().find_map(|arrow| {
-        let body = arrow.base - arrow.tip;
-        let len = body.length();
-        if (p0 - arrow.tip).length() > len * 1e-3 {
+/// The cut for one arrow: a line leaves the tip along the arrow and is
+/// followed, span by span (a stored arc comes as separate chords that share
+/// their ends), to where it crosses the arrow's base. A straight line is cut
+/// at the base itself, a curve where its chord crosses the base line. The
+/// arrowhead's own outline (tip to a base corner) is left alone. Returns the
+/// point indices to move and where to.
+fn cut_for(points: &[DVec3], spans: &[(usize, usize)], arrow: &Arrow) -> Option<(Vec<usize>, DVec3)> {
+    let body = arrow.base - arrow.tip;
+    let len = body.length();
+    if len <= 1e-12 {
+        return None;
+    }
+    let dir = body / len;
+    let eps = len * 1e-3;
+    let near = |p: DVec3, q: DVec3| (p - q).length() <= eps;
+    // The span leaving the tip along the arrow.
+    let (mut from, mut to, mut used) = spans.iter().enumerate().find_map(|(k, &(i, j))| {
+        let (from, to) = if near(points[i], arrow.tip) {
+            (i, j)
+        } else if near(points[j], arrow.tip) {
+            (j, i)
+        } else {
+            return None;
+        };
+        let run = points[to] - points[from];
+        let ok = run.length() > eps
+            && run.dot(dir) >= 0.95 * run.length()
+            && !arrow.corners.iter().any(|c| near(points[to], *c));
+        ok.then_some((from, to, k))
+    })?;
+    let first = points[to] - points[from];
+    let mut moved = Vec::new();
+    let mut before = (points[from] - arrow.tip).dot(dir);
+    for _ in 0..spans.len() {
+        let along = (points[to] - arrow.tip).dot(dir);
+        if along < before - len * 1e-6 {
             return None;
         }
-        let dir = body / len;
-        let first = p1 - p0;
-        let first_len = first.length();
-        if first_len <= 1e-12 || first.dot(dir) < 0.95 * first_len {
-            return None;
-        }
-        let mut before = (p0 - arrow.tip).dot(dir);
-        for k in 1..order.len() {
-            let q = at(order[k]);
-            let along = (q - arrow.tip).dot(dir);
-            if along < before - len * 1e-6 {
-                // Turning back before the base: not a line under this arrow.
+        if along >= len {
+            if moved.is_empty() && along <= len * (1.0 + 1e-6) {
+                return None; // ends at the base already
+            }
+            let (p, q) = (points[from], points[to]);
+            let straight = moved.is_empty() && first.dot(dir) >= 0.999 * first.length();
+            let t = ((len - before) / (along - before)).clamp(0.0, 1.0);
+            let cut = if straight { arrow.base } else { p + (q - p) * t };
+            if (cut - arrow.base).length() > len * 0.35 {
                 return None;
             }
-            if along >= len {
-                if k == 1 && along <= len * (1.0 + 1e-9) {
-                    // Ends at the base already: nothing to cut.
-                    return None;
-                }
-                let prev = at(order[k - 1]);
-                let t = ((len - before) / (along - before)).clamp(0.0, 1.0);
-                let cut = if k == 1 { arrow.base } else { prev + (q - prev) * t };
-                return Some((order[..k].to_vec(), cut));
-            }
-            before = along;
+            moved.push(from);
+            return Some((moved, cut));
         }
-        None
-    })
+        // The span lies under the arrow: it goes to the cut, then the walk
+        // goes on to the span that continues from its far end.
+        moved.push(from);
+        moved.push(to);
+        before = along;
+        let at = points[to];
+        let (k, next_from, next_to) = spans.iter().enumerate().find_map(|(k, &(i, j))| {
+            if k == used {
+                return None;
+            }
+            if near(points[i], at) && !moved.contains(&j) {
+                Some((k, i, j))
+            } else if near(points[j], at) && !moved.contains(&i) {
+                Some((k, j, i))
+            } else {
+                None
+            }
+        })?;
+        used = k;
+        from = next_from;
+        to = next_to;
+    }
+    None
 }
 
 pub fn trim_block_lines_at_arrow_bases(wires: &mut [WireModel]) {
@@ -113,34 +149,15 @@ pub fn trim_block_lines_at_arrow_bases(wires: &mut [WireModel]) {
         }
         let mut cuts: Vec<(usize, DVec3)> = Vec::new();
         {
-            let points = &wire.points;
-            let low = &wire.points_low;
-            let at = |i: usize| join(points[i], low.get(i));
-            let n = points.len();
-            let mut i = 0;
-            while i < n {
-                if points[i][0].is_nan() {
-                    i += 1;
-                    continue;
-                }
-                let start = i;
-                while i < n && !points[i][0].is_nan() {
-                    i += 1;
-                }
-                let end = i - 1;
-                if end > start {
-                    let forward: Vec<usize> = (start..=end).collect();
-                    let backward: Vec<usize> = (start..=end).rev().collect();
-                    let head = cut_run(&at, &forward, &arrows);
-                    let tail = cut_run(&at, &backward, &arrows);
-                    let head_len = head.as_ref().map_or(0, |(moved, _)| moved.len());
-                    let tail_len = tail.as_ref().map_or(0, |(moved, _)| moved.len());
-                    // Both ends cut only while the cuts leave the run between them.
-                    if head_len + tail_len < forward.len() {
-                        for (moved, cut) in head.into_iter().chain(tail) {
-                            cuts.extend(moved.into_iter().map(|index| (index, cut)));
-                        }
-                    }
+            let n = wire.points.len();
+            let points: Vec<DVec3> = (0..n).map(|i| join(wire.points[i], wire.points_low.get(i))).collect();
+            let spans: Vec<(usize, usize)> = (1..n)
+                .filter(|&i| !wire.points[i - 1][0].is_nan() && !wire.points[i][0].is_nan())
+                .map(|i| (i - 1, i))
+                .collect();
+            for arrow in &arrows {
+                if let Some((moved, cut)) = cut_for(&points, &spans, arrow) {
+                    cuts.extend(moved.into_iter().map(|index| (index, cut)));
                 }
             }
         }

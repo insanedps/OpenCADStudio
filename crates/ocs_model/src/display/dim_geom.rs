@@ -179,7 +179,14 @@ fn trim_curved_run_end(
         else {
             continue;
         };
-        if k == 0 {
+        // A single span is a straight line (`trim_run_end` decides those):
+        // the arrowhead's own outline edges run from the tip to a base
+        // corner and must stay. A curve leaves the tip along the arrow.
+        if k < 2 {
+            continue;
+        }
+        let first = Vec3::from(points[order[1]]) - tip_at;
+        if first.length() <= 1e-9 || first.dot(body) < 0.95 * first.length() * len {
             continue;
         }
         // It must head into the arrow: the point it leaves by is near the
@@ -491,6 +498,27 @@ impl DimGeom {
 #[cfg(test)]
 mod curved_trim_tests {
     use super::*;
+
+    /// The leader ends at the base of its arrow; the arrowhead's three
+    /// outline edges keep their full length (the hover highlight draws them).
+    #[test]
+    fn a_filled_arrows_own_edges_are_not_trimmed() {
+        for size_mul in [1.0f32, 3.0] {
+            let mut g = DimGeom::new();
+            let tip = Vec3::new(10.0, 0.0, 0.0);
+            let dir = Vec3::new(-1.0, 0.0, 0.0);
+            add_segment(&mut g.dim_lines, tip, Vec3::new(-20.0, 0.0, 0.0));
+            append_arrow(&mut g, tip, dir, &ArrowKind::Triangle { size: 1.0, filled: true, size_mul });
+            let before = g.dim_lines.clone();
+            trim_lines_at_arrow_bases(&mut g.dim_lines, &g.arrow_bases);
+            // The leader is the first run: it now starts at the base.
+            let (_, base) = g.arrow_bases[0];
+            assert!((Vec3::from(g.dim_lines[0]) - base).length() < 1e-4, "leader starts at the base");
+            // Every arrow edge is as it was.
+            // (NaN separators: compare as printed.)
+            assert_eq!(format!("{:?}", &g.dim_lines[3..]), format!("{:?}", &before[3..]), "arrow outline (size_mul {size_mul})");
+        }
+    }
 
     #[test]
     fn an_arc_of_short_chords_ends_at_its_arrows_base() {
