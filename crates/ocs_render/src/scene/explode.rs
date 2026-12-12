@@ -3915,6 +3915,64 @@ mod tests {
     }
 
     #[test]
+    fn multileader_displayed_frame_matches_exploded_frame() {
+        use crate::scene::convert::multileader_tess::MultiLeaderTess;
+        let doc = Document::new();
+        let mut ml = explode_test_multileader();
+        ml.text_frame = true;
+        ml.context.landing_gap = 1.0;
+        // The mask border offset must not move the frame.
+        ml.context.background_mask_fill_on = true;
+        ml.context.background_scale_factor = 1.5;
+        let wires = ml.tessellate(
+            &doc,
+            Handle::NULL,
+            false,
+            [1.0; 4],
+            1.0,
+            1.0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            [0.0, 0.0, 0.0, 1.0],
+            1.0,
+            Default::default(),
+        );
+        let bounds = |pts: &mut dyn Iterator<Item = [f64; 2]>| {
+            pts.fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, [x, y]| {
+                [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]
+            })
+        };
+        let shown = wires
+            .iter()
+            .filter(|w| {
+                let p = &w.geom.points;
+                p.len() == 5 && p[0] == p[4]
+            })
+            .map(|w| bounds(&mut w.geom.points.iter().map(|p| [p[0] as f64, p[1] as f64])))
+            .collect::<Vec<_>>();
+        assert_eq!(shown.len(), 1, "one closed frame among the display wires");
+        let pieces = explode_entity(&EntityType::MultiLeader(Box::new(ml)), &doc);
+        let frame = pieces
+            .iter()
+            .find_map(|e| match e {
+                EntityType::LwPolyline(p) => Some(p),
+                _ => None,
+            })
+            .expect("the frame explodes into a polyline");
+        let exploded = bounds(&mut frame.vertices.iter().map(|v| [v.location.x, v.location.y]));
+        for (a, b) in shown[0].iter().zip(exploded) {
+            assert!(
+                (a - b).abs() < 1e-3,
+                "displayed frame {:?} stands where EXPLODE leaves it {exploded:?}",
+                shown[0]
+            );
+        }
+    }
+
+    #[test]
     fn multileader_explode_followup_annotation_scale() {
         for annotative in [false, true] {
             let mut ml = explode_test_multileader();
