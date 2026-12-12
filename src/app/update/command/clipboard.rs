@@ -351,6 +351,9 @@ impl OpenCADStudio {
             name, pixels_w, pixels_h,
         );
         self.reset_command_start_state(i);
+        // A selection left on screen goes, so only the image is in hand.
+        self.tabs[i].scene.session.deselect_all();
+        self.refresh_properties();
         let plane = if self.tabs[i].editing_model_space() {
             self.tabs[i].ucs_xform().working_plane()
         } else {
