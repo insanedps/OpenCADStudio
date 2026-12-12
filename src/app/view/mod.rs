@@ -4565,7 +4565,7 @@ bg={bg_ms:.1}ms n={view_count}"
                 return iced::widget::stack![base, eyedropper].into();
             }
             if in_own_window {
-                base
+                iced::widget::stack![base].into()
             } else {
                 covered = true;
                 crate::ui::modal::modal(
@@ -4578,7 +4578,10 @@ bg={bg_ms:.1}ms n={view_count}"
                 )
             }
         } else {
-            base
+            // A stack of one, so the view keeps its place (first child of a
+            // stack) whether the Select Color dialog lies over it or not:
+            // its widgets keep their state, an Options page its scroll.
+            iced::widget::stack![base].into()
         };
         self.with_window_frame(top, covered)
     }
