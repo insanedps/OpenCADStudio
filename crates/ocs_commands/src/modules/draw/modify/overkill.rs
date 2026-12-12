@@ -356,42 +356,49 @@ pub fn optimize(entity: &mut EntityType, tolerance: f64) {
     let plain = |v: &document::entities::LwVertex, w: f64| {
         v.bulge == 0.0 && v.start_width == w && v.end_width == w
     };
+    let removable = |vp: &document::entities::LwVertex,
+                     vi: &document::entities::LwVertex,
+                     vn: &document::entities::LwVertex| {
+        let w = vp.start_width;
+        if !plain(vp, w) || !plain(vi, w) {
+            return false;
+        }
+        let (a, m, c) = (vp.location, vi.location, vn.location);
+        let (ax, ay) = (m.x - a.x, m.y - a.y);
+        let (bx, by) = (c.x - m.x, c.y - m.y);
+        let (la, lb) = ((ax * ax + ay * ay).sqrt(), (bx * bx + by * by).sqrt());
+        if la <= tol || lb <= tol {
+            return true;
+        }
+        let (cx, cy) = (c.x - a.x, c.y - a.y);
+        let lc = (cx * cx + cy * cy).sqrt();
+        // Same direction (no turning back) and the vertex within the
+        // tolerance of the chord that replaces both spans.
+        ax * bx + ay * by > 0.0 && lc > tol && (cx * ay - cy * ax).abs() / lc <= tol
+    };
+    let closed = p.is_closed;
+    let min = if closed { 3 } else { 2 };
+    // One pass per round, each vertex judged against the last one kept, so a
+    // long straight run goes in linear time. A closed polyline takes a second
+    // round when its first vertex became removable once the last one went.
     loop {
-        let n = p.vertices.len();
-        let min = if p.is_closed { 3 } else { 2 };
-        if n <= min {
-            return;
-        }
-        let range = if p.is_closed { 0..n } else { 1..n - 1 };
-        let mut removed = false;
-        for i in range {
-            let prev = (i + n - 1) % n;
-            let next = (i + 1) % n;
-            let (vp, vi, vn) = (&p.vertices[prev], &p.vertices[i], &p.vertices[next]);
-            let w = vp.start_width;
-            if !plain(vp, w) || !plain(vi, w) {
-                continue;
-            }
-            let (a, m, c) = (vp.location, vi.location, vn.location);
-            let (ax, ay) = (m.x - a.x, m.y - a.y);
-            let (bx, by) = (c.x - m.x, c.y - m.y);
-            let (la, lb) = ((ax * ax + ay * ay).sqrt(), (bx * bx + by * by).sqrt());
-            let on_line = if la <= tol || lb <= tol {
-                true
-            } else {
-                let (cx, cy) = (c.x - a.x, c.y - a.y);
-                let lc = (cx * cx + cy * cy).sqrt();
-                // Same direction (no turning back) and the vertex within
-                // the tolerance of the chord that replaces both spans.
-                ax * bx + ay * by > 0.0 && lc > tol && (cx * ay - cy * ax).abs() / lc <= tol
-            };
-            if on_line {
-                p.vertices.remove(i);
-                removed = true;
-                break;
+        let v = std::mem::take(&mut p.vertices);
+        let n = v.len();
+        let mut keep = Vec::with_capacity(n);
+        for i in 0..n {
+            let end = !closed && (i == 0 || i + 1 == n);
+            let prev = keep.last().or(if closed { v.last() } else { None });
+            let next = if i + 1 < n { v.get(i + 1) } else if closed { keep.first() } else { None };
+            let drop = !end
+                && keep.len() + (n - i - 1) >= min
+                && matches!((prev, next), (Some(a), Some(c)) if removable(a, &v[i], c));
+            if !drop {
+                keep.push(v[i]);
             }
         }
-        if !removed {
+        let changed = keep.len() != n;
+        p.vertices = keep;
+        if !changed {
             return;
         }
     }
