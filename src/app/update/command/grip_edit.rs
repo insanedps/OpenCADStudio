@@ -444,6 +444,7 @@ impl OpenCADStudio {
                             .map(|entity| vec![(popup.handle, entity)])
                             .unwrap_or_default();
                     }
+                    let grip_world = grip.world;
                     self.tabs[i].active_grip = Some(match item.action {
                         GripMenuAction::Radius => {
                             GripEdit::radius(popup.handle, popup.grip_id, grip.world)
@@ -466,7 +467,7 @@ impl OpenCADStudio {
                     // the field reads 0 and the end stays put until the
                     // mouse moves. The last cursor point is the raw spot the
                     // menu was opened from, a few pixels off the grip (#337).
-                    self.tabs[i].last_cursor_world = grip.world;
+                    self.tabs[i].last_cursor_world = grip_world;
                 }
                 // Popup actions do not pass through the normal grip
                 // press handler, which is where dynamic fields are

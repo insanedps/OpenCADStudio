@@ -5821,44 +5821,6 @@ fn start_page_content<'a>(
         .row_h(44.0)
         .report_natural_width(action_width_out.clone());
 
-    let _reddit_btn = button(
-        row![
-            iced::widget::svg(iced::widget::svg::Handle::from_memory(include_bytes!(
-                "../../../assets/icons/reddit.svg"
-            )))
-            .width(crate::ui::style::start_metrics::ACTION_ICON)
-            .height(crate::ui::style::start_metrics::ACTION_ICON),
-            text("r/OpenCADStudio").size(crate::ui::style::start_metrics::ACTION_TEXT),
-        ]
-        .spacing(7)
-        .align_y(iced::Center),
-    )
-    .on_press(Message::FileOpen(FileOpenMsg::OpenUrl(
-        "https://www.reddit.com/r/OpenCADStudio/".to_string(),
-    )))
-    .padding(crate::ui::style::start_metrics::ACTION_PAD)
-    .style(|theme: &Theme, status| {
-        let pair = match status {
-            button::Status::Hovered => iced::theme::palette::Pair::new(
-                crate::ui::style::chrome::hover(theme),
-                crate::ui::style::chrome::strong(theme),
-            ),
-            _ => iced::theme::palette::Pair::new(
-                crate::ui::style::chrome::panel(theme),
-                crate::ui::style::chrome::text(theme),
-            ),
-        };
-        start_action_shape(button::Style {
-            background: Some(Background::Color(pair.color)),
-            text_color: pair.text,
-            border: Border {
-                color: Color::from_rgb8(255, 69, 0),
-                width: crate::ui::style::kit_metrics::line(),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
-    });
 
     let sponsors = column![
         text(crate::tr!("start", "sponsors")).size(crate::ui::style::start_metrics::SECTION_TITLE),
