@@ -238,7 +238,12 @@ fn trim_run_end(points: &mut [[f32; 3]], at: usize, next: usize, bases: &[(Vec3,
         if run_len <= len || run.dot(body) < 0.999 * run_len * len {
             continue;
         }
-        points[at] = base.to_array();
+        // Cut where the run crosses the arrow's back edge: a curve's chord
+        // is a little off the axis and would bend at the base's middle.
+        let t = (len * len / run.dot(body)).clamp(0.0, 1.0);
+        let cross = p + run * t;
+        let cut = if (cross - base).length() <= len * 1e-3 { base } else { cross };
+        points[at] = cut.to_array();
         return true;
     }
     false
