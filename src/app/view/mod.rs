@@ -2018,14 +2018,16 @@ bg={bg_ms:.1}ms n={view_count}"
                     _ => None,
                 };
 
-            // The centre of the circle or arc last hovered at a point prompt
-            // (#311), unless the snap marker already sits on it.
+            // The centre of the circle, arc or closed shape last hovered at a
+            // point prompt (#311), unless the snap marker already sits on it.
             let centre_cue: Option<iced::Point> = match (otrack_proj, self.snapper.centre_cue) {
                 (Some((view_rot, eye, ob)), Some((centre, _))) if tab.active_cmd.is_some() => {
                     let s = ost_project(centre, view_rot, eye, ob);
                     let on_marker = tab.snap_result.is_some_and(|hit| {
-                        hit.snap_type == crate::snap::SnapType::Center
-                            && hit.world.distance(centre) < 1e-9
+                        matches!(
+                            hit.snap_type,
+                            crate::snap::SnapType::Center | crate::snap::SnapType::GeometricCenter
+                        ) && hit.world.distance(centre) < 1e-9
                     });
                     (s.x.is_finite() && s.y.is_finite() && !on_marker).then_some(s)
                 }
