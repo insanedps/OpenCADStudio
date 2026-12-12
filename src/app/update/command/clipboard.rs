@@ -98,6 +98,18 @@ fn save_pasted_png(
     Ok(path)
 }
 
+/// Save a clipboard image as a PNG in `folder`: its path and bytes.
+#[cfg(not(target_arch = "wasm32"))]
+fn save_clipboard_image(
+    image: Option<iced::clipboard::Image>,
+    folder: Option<std::path::PathBuf>,
+) -> Option<(String, Vec<u8>)> {
+    let (image, folder) = image.zip(folder)?;
+    let png = clipboard_png(image.size.width, image.size.height, &image.rgba)?;
+    let path = save_pasted_png(&folder, &pasted_image_stem(), &png).ok()?;
+    Some((path.to_string_lossy().into_owned(), png))
+}
+
 impl OpenCADStudio {
     pub(in crate::app) fn on_paste_shortcut(&mut self) -> Task<Message> {
         if self.mtext_editor.is_some() {
@@ -275,14 +287,28 @@ impl OpenCADStudio {
         {
             let folder = self.pasted_image_folder();
             iced::clipboard::read_image().map(move |image| {
-                let saved = image.ok().zip(folder.clone()).and_then(|(image, folder)| {
-                    let png = clipboard_png(image.size.width, image.size.height, &image.rgba)?;
-                    let path = save_pasted_png(&folder, &pasted_image_stem(), &png).ok()?;
-                    Some((path.to_string_lossy().into_owned(), png))
-                });
-                Message::Clipboard(ClipboardMsg::SystemClipboardPasteImage(saved))
+                Message::Clipboard(ClipboardMsg::SystemClipboardPasteImage(save_clipboard_image(
+                    image.ok(),
+                    folder.clone(),
+                )))
             })
         }
+    }
+
+    /// Paste the image on the system clipboard (saved as a PNG the way
+    /// [`Self::read_system_clipboard_image`] saves it), or send `otherwise`
+    /// when the clipboard holds no image.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app) fn clipboard_image_or(
+        folder: Option<std::path::PathBuf>,
+        otherwise: Message,
+    ) -> Task<Message> {
+        iced::clipboard::read_image().map(move |image| {
+            match save_clipboard_image(image.ok(), folder.clone()) {
+                Some(saved) => Message::Clipboard(ClipboardMsg::SystemClipboardPasteImage(Some(saved))),
+                None => otherwise.clone(),
+            }
+        })
     }
 
     /// Attach a clipboard image (a pasted screenshot) the way the IMAGE
