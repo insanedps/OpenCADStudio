@@ -2809,7 +2809,11 @@ bg={bg_ms:.1}ms n={view_count}"
             // command name included, shows there too with its first matches.
             // A system variable waiting for its value (MENUBAR) asks with the
             // line it printed last.
+            // A clicked box waiting for its opposite corner asks for it, as
+            // the command line does.
+            let box_step = self.box_corner_step();
             let prompt = match &tab.active_cmd {
+                _ if box_step.is_some() => box_step.map(|(text, _)| text).unwrap_or_default(),
                 Some(command) => command.prompt(),
                 None if self.pending.pending_setvar.is_some() => {
                     self.command_line.history.last().map(|entry| entry.text.clone()).unwrap_or_default()
@@ -2829,8 +2833,11 @@ bg={bg_ms:.1}ms n={view_count}"
                 .flatten();
             // The first matches for what is typed, as the command line lists them.
             // Five rows, scrolled so the highlighted match stays in them.
+            // Text typed at a clicked box answers it (Fence / WPolygon /
+            // CPolygon): no command names are offered, as on the command line.
             let (suggestions, highlighted) = if self.command_line.input.trim().is_empty()
                 || self.input_search_pending()
+                || !self.autocomplete_allowed()
             {
                 (Vec::new(), 0)
             } else {
