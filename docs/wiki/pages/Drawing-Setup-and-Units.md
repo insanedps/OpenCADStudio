@@ -40,7 +40,7 @@ A side with no units (Unitless) is not converted. To give it units, set [`INSUNI
 
 ## Imperial and metric drawings
 
-A drawing records whether it is imperial or metric (MEASUREMENT: 0 imperial, 1 metric). A new drawing is metric. A drawing from an imperial template or user can be imperial. In an imperial drawing, a new hatch uses each pattern at its size in inches, so a pattern looks the same at scale 1 in both kinds of drawing. The ISO patterns keep their millimetre size.
+A drawing records whether it is imperial or metric (MEASUREMENT: 0 imperial, 1 metric). A new drawing is metric. A drawing from an imperial template or user can be imperial. In an imperial drawing, a new hatch uses each pattern at its size in inches, so a pattern looks the same at scale 1 in both kinds of drawing. A linetype from the built-in catalog loads at its size in inches too, so it looks the same at a linetype scale of 1. The ISO patterns and linetypes keep their millimetre size.
 
 ## Converting a drawing
 
