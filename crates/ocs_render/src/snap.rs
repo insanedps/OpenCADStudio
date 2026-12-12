@@ -1968,9 +1968,11 @@ impl Snapper {
     /// among this frame's *real* candidates. Hysteresis avoids oscillation
     /// between nearly equidistant block vertices without phantom old snaps.
     /// Keep [`Self::centre_cue`] current for the cursor: the hovered curve
-    /// with a centre (circle, arc, ellipse) marks its centre; with none
-    /// hovered the last one stays until the cursor goes half its radius
-    /// (and a little more) past the curve.
+    /// with a centre marks it, with Center on its centre (circle, arc,
+    /// ellipse) and with Geometric Center on the centre of a closed shape
+    /// (closed polyline, polygon); with none hovered the last one stays
+    /// until the cursor goes half its radius (and a little more) past the
+    /// curve.
     #[allow(clippy::too_many_arguments)]
     pub fn update_centre_cue<W: WireSource + ?Sized>(
         &mut self,
@@ -1981,7 +1983,9 @@ impl Snapper {
         eye: DVec3,
         bounds: Rectangle,
     ) {
-        if !(self.snap_enabled && self.is_on(SnapType::Center)) {
+        let center = self.is_on(SnapType::Center);
+        let geometric = self.is_on(SnapType::GeometricCenter);
+        if !(self.snap_enabled && (center || geometric)) {
             self.centre_cue = None;
             return;
         }
@@ -1991,7 +1995,11 @@ impl Snapper {
             let Some(centre) = wire
                 .snap_pts
                 .iter()
-                .find(|(_, hint)| matches!(hint, SnapHint::Center))
+                .find(|(_, hint)| match hint {
+                    SnapHint::Center => center,
+                    SnapHint::GeometricCenter => geometric,
+                    _ => false,
+                })
                 .map(|&(c, _)| c)
             else {
                 continue;
@@ -7691,6 +7699,55 @@ mod ext_tests {
         // Ellipse arc spanning 4.0..5.0 (third quadrant, far away from tangents)
         let empty_pts = planar_ellipse_tangent_points(from, center, major, normal, ratio, 4.0, 5.0);
         assert!(empty_pts.is_empty());
+    }
+
+    /// Hovering a shape's edge marks its centre (#311): a circle's with
+    /// Center on, a closed polyline's with Geometric Center on, and neither
+    /// when its snap mode is off.
+    #[test]
+    fn hovering_a_shape_marks_its_centre_for_the_snap_modes_on() {
+        let square = |hint| WireModel {
+            aabb: [-50.0, -50.0, 50.0, 50.0],
+            geom: std::sync::Arc::new(crate::scene::WireGeom {
+                points: vec![
+                    [-50.0, -50.0, 0.0],
+                    [50.0, -50.0, 0.0],
+                    [50.0, 50.0, 0.0],
+                    [-50.0, 50.0, 0.0],
+                    [-50.0, -50.0, 0.0],
+                ]
+                .into_iter()
+                .collect(),
+                snap_pts: vec![(DVec3::new(0.0, 0.0, 0.0), hint)],
+                ..crate::scene::WireGeom::default()
+            }),
+            ..Default::default()
+        };
+        let view_rot = Mat4::from_scale(Vec3::new(0.005, 0.005, 1.0));
+        let bounds = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: 1000.0,
+            height: 1000.0,
+        };
+        let on_edge = DVec3::new(50.0, 10.0, 0.0);
+        let cursor = world_to_screen(on_edge, view_rot, DVec3::ZERO, bounds);
+        let cue = |modes: &[SnapType], hint| {
+            let mut snapper = Snapper::default();
+            snapper.snap_enabled = true;
+            snapper.enabled = modes.iter().copied().collect();
+            let wires = vec![square(hint)];
+            snapper.update_centre_cue(on_edge, cursor, wires.as_slice(), view_rot, DVec3::ZERO, bounds);
+            snapper.centre_cue.map(|(c, _)| c)
+        };
+        assert_eq!(cue(&[SnapType::Center], SnapHint::Center), Some(DVec3::ZERO));
+        assert_eq!(
+            cue(&[SnapType::GeometricCenter], SnapHint::GeometricCenter),
+            Some(DVec3::ZERO),
+            "a closed shape's geometric centre"
+        );
+        assert_eq!(cue(&[SnapType::Center], SnapHint::GeometricCenter), None, "GCEN off");
+        assert_eq!(cue(&[SnapType::GeometricCenter], SnapHint::Center), None, "CEN off");
     }
 
     #[test]
