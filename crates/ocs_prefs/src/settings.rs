@@ -350,6 +350,9 @@ pub struct UserSettings {
     /// Hold duration that turns a time-sensitive right-click into the menu,
     /// in milliseconds (SHORTCUTMENUDURATION, 100..=1000).
     pub right_click_hold_ms: i32,
+    /// The right-click menu's submenus open beside it, as in other
+    /// programs' menus, instead of inside it under their row.
+    pub context_submenus_beside: bool,
     /// How long after a key the command line waits before it lists the
     /// matching commands, in milliseconds (INPUTSEARCHDELAY, 100..=10000).
     pub input_search_delay_ms: u64,
@@ -1044,6 +1047,7 @@ impl Default for UserSettings {
             double_click_block_attedit: true,
             right_click_mode: RightClickMode::ShortcutMenu,
             right_click_hold_ms: 250,
+            context_submenus_beside: false,
             input_search_delay_ms: 300,
             autocomplete: true,
             command_descriptions: true,
@@ -1597,6 +1601,7 @@ impl UserSettings {
             M::RightClickHoldMsChanged(ms) => {
                 self.right_click_hold_ms = clamp_right_click_hold_ms(ms)
             }
+            M::ContextSubmenusBesideChanged(beside) => self.context_submenus_beside = beside,
             M::TextEditModeChanged(single) => self.texteditmode = single,
             M::DimContinueModeChanged(inherit) => {
                 self.dimension_continue_mode = i16::from(inherit)
