@@ -1117,6 +1117,20 @@ impl OpenCADStudio {
                 _ => {}
             }
         }
+        // Enter (or Space) on HATCHEDIT with edits on its Hatch panel is the
+        // panel's OK: the edits go onto the hatch. With no edits, or while an
+        // option's own prompt is up, Enter goes to the command as usual.
+        if matches!(input, StepInput::Enter) {
+            let edit = self.tabs[self.active_tab].active_cmd.as_ref().and_then(|command| {
+                let panel = command.hatch_panel()?;
+                panel.hatch_settings()?;
+                panel.hatch_panel_edit().filter(|(_, before, after)| before != after)
+            });
+            if let Some((handle, before, after)) = edit {
+                self.apply_hatch_panel_edit(handle, &before, &after);
+                return (Task::none(), true);
+            }
+        }
         if matches!(input, StepInput::Point(_)) {
             let _ = self.apply_dynamic_ucs(None);
         }
