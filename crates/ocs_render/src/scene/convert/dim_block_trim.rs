@@ -101,9 +101,13 @@ fn cut_for(points: &[DVec3], spans: &[(usize, usize)], arrow: &Arrow) -> Option<
                 return None; // ends at the base already
             }
             let (p, q) = (points[from], points[to]);
-            let straight = moved.is_empty() && first.dot(dir) >= 0.999 * first.length();
+            // Where the span crosses the arrow's back edge: a curve's chord
+            // leaves the tip a little off the axis and is cut there, not at
+            // the base's middle (it would bend there). A line on the axis
+            // ends at the base itself.
             let t = ((len - before) / (along - before)).clamp(0.0, 1.0);
-            let cut = if straight { arrow.base } else { p + (q - p) * t };
+            let cross = p + (q - p) * t;
+            let cut = if (cross - arrow.base).length() <= len * 1e-3 { arrow.base } else { cross };
             if (cut - arrow.base).length() > len * 0.35 {
                 return None;
             }
@@ -406,6 +410,24 @@ mod angular_arc_tests {
         }
     }
 
+    /// The radius of the dimension's arc about its vertex (the origin here).
+    fn arc_radius(document: &Document, h: document::Handle) -> f64 {
+        match document.get_entity(h) {
+            Some(EntityType::Dimension(d)) => match d.as_ref() {
+                Dimension::Angular3Pt(d) => {
+                    let p = d.definition_point;
+                    (p.x * p.x + p.y * p.y).sqrt()
+                }
+                Dimension::Angular2Ln(d) => {
+                    let p = d.dimension_arc;
+                    (p.x * p.x + p.y * p.y).sqrt()
+                }
+                _ => unreachable!(),
+            },
+            _ => unreachable!(),
+        }
+    }
+
     /// No arc point lies under an arrowhead, whatever the arc's size against
     /// the arrows: drawn by OCS (its arc comes as one run per chord) or from
     /// a stored block, with the arc split for its text or run on past arrows
@@ -439,6 +461,36 @@ mod angular_arc_tests {
                                     !arrows.iter().any(|a| under(p, a)),
                                     "point {p:?} under an arrow: stored {stored} 2-line {two_lines} r {r} sweep {sweep}"
                                 );
+                                // Where the arc leaves an arrow it is cut on
+                                // the arc, where it crosses the arrow's back
+                                // edge, not bent to the base's middle.
+                                let radius = arc_radius(&document, h);
+                                let shows = |k: usize| {
+                                    k < w.points.len()
+                                        && !w.points[k][0].is_nan()
+                                        && (join(w.points[k], w.points_low.get(k)) - p).length() > 1e-9
+                                };
+                                let visible = shows(i + 1) || (i > 0 && shows(i - 1));
+                                for a in arrows.iter().filter(|_| visible) {
+                                    let axis = a.base - a.tip;
+                                    let len = axis.length();
+                                    let along = (p - a.tip).dot(axis / len);
+                                    let off = (p - a.tip - axis / len * along).length();
+                                    let half = (a.corners[0] - a.base).length();
+                                    if (along - len).abs() > len * 1e-3 || off > half * 1.2 {
+                                        continue;
+                                    }
+                                    if a.corners.iter().any(|c| (p - *c).length() <= len * 1e-3) {
+                                        continue;
+                                    }
+                                    // A chord lies inside its circle by at most its sagitta.
+                                    let sag = radius * (1.0 - (0.5 / 20.0f64).cos()) * 1.5 + radius * 1e-6;
+                                    let miss = (p.truncate().length() - radius).abs();
+                                    assert!(
+                                        miss <= sag,
+                                        "cut {p:?} is {miss} off the arc (r {radius}) at an arrow base: stored {stored} 2-line {two_lines} r {r} sweep {sweep}"
+                                    );
+                                }
                             }
                         }
                     }
