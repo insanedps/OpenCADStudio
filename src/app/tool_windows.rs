@@ -1365,7 +1365,10 @@ impl OpenCADStudio {
                             crate::ui::modal::ModalOptions::NOTICE,
                         )
                     }
-                    _ => body,
+                    // A stack of one, so the dialog keeps its place in the
+                    // tree, and its widgets their state (an Options page its
+                    // scroll), when the picker opens over it.
+                    _ => iced::widget::stack![body].into(),
                 }
             }
             Detached::Panel(panel) => {
