@@ -106,8 +106,11 @@ pub fn trim_lines_at_arrow_bases(points: &mut [[f32; 3]], bases: &[(Vec3, Vec3)]
     }
     // A curve (an angular dimension's arc) comes as chords, each its own run
     // or one run of many: follow it from the tip to where it leaves the arrow.
+    // More than one can leave a tip (an arc split for its text, or run on
+    // past arrows drawn outside); each cut moves its points off the tip.
     for &(tip, base) in bases {
-        if let Some((moved, cut)) = curved_cut(points, tip, base) {
+        for _ in 0..4 {
+            let Some((moved, cut)) = curved_cut(points, tip, base) else { break };
             for index in moved {
                 points[index] = cut.to_array();
             }
@@ -174,7 +177,7 @@ fn curved_cut(points: &[[f32; 3]], tip: Vec3, base: Vec3) -> Option<(Vec<usize>,
         moved.push(to);
         before = along;
         let end = at(to);
-        let (k, next_from, next_to) = spans.iter().enumerate().find_map(|(k, &(i, j))| {
+        let next = spans.iter().enumerate().find_map(|(k, &(i, j))| {
             if k == used {
                 return None;
             }
@@ -185,7 +188,16 @@ fn curved_cut(points: &[[f32; 3]], tip: Vec3, base: Vec3) -> Option<(Vec<usize>,
             } else {
                 None
             }
-        })?;
+        });
+        let Some((k, next_from, next_to)) = next else {
+            // The curve ends under the arrow (a short arc cut for its text):
+            // all of it is hidden there. A short straight line on the
+            // arrow's axis is kept; an arc's chord leaves the tip at an angle.
+            let first = at(moved[1]) - at(moved[0]);
+            let off = (first - dir * first.dot(dir)).length();
+            let curved = moved.len() >= 4 || off > 1e-3 * first.length();
+            return curved.then_some((moved, base));
+        };
         used = k;
         from = next_from;
         to = next_to;
