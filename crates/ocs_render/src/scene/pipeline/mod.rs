@@ -3352,6 +3352,13 @@ analytic={:.1} regular={:.1} blocks={:.1}",
             || !self.gpu_halo_ellipses.is_empty()
     }
 
+    /// Nothing but 2D in the scene: a highlighted object keeps its place in
+    /// the draw order, so what lies in front of it still covers it. With
+    /// solids, a wireframe view shows highlights through them.
+    fn no_solids(&self) -> bool {
+        self.gpu_mesh_batch.is_empty() && self.gpu_mesh_dynamic.is_empty()
+    }
+
     fn render_wire_highlights(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -4573,7 +4580,7 @@ analytic={:.1} regular={:.1} blocks={:.1}",
                     encoder,
                     raster,
                     stencil_ref,
-                    hidden_line || !mesh_wireframe,
+                    hidden_line || !mesh_wireframe || self.no_solids(),
                     None,
                 );
             }
@@ -4615,7 +4622,7 @@ analytic={:.1} regular={:.1} blocks={:.1}",
                 encoder,
                 raster,
                 stencil_ref,
-                hidden_line || !mesh_wireframe,
+                hidden_line || !mesh_wireframe || self.no_solids(),
                 Some(&targets.mask),
             );
             let passes = [
