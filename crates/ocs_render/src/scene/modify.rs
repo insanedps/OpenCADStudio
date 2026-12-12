@@ -2200,6 +2200,39 @@ impl Scene {
         Some(glam::DVec3::new(p.x, p.y, p.z))
     }
 
+    /// Automatic dimension text stores no point (zero). Before its grip
+    /// drags it, it gets the point it shows at, where its grip is drawn, so
+    /// the drag moves it from there and not from the origin.
+    fn give_automatic_dimension_text_its_point(
+        &mut self,
+        handle: Handle,
+        grip_id: usize,
+        apply: &GripApply,
+    ) {
+        if !matches!(apply, GripApply::Translate(_)) {
+            return;
+        }
+        let anno_scale = self.drawn_annotation_multiplier(handle);
+        let document = &self.session.document;
+        let Some(EntityType::Dimension(dim)) = document.get_entity(handle) else {
+            return;
+        };
+        let p = dim.base().text_middle_point;
+        if grip_id != crate::entities::dimension::dimension_text_grip_id(dim)
+            || p.x * p.x + p.y * p.y + p.z * p.z > 1e-16
+        {
+            return;
+        }
+        let Some(shown) =
+            crate::entities::dimension::dimension_text_grip_position(dim, document, anno_scale)
+        else {
+            return;
+        };
+        if let Some(EntityType::Dimension(dim)) = self.session.document.get_entity_mut(handle) {
+            dim.base_mut().text_middle_point = shown;
+        }
+    }
+
     pub fn apply_grip(&mut self, handle: Handle, grip_id: usize, apply: GripApply) {
         // Objects on a locked layer can't be grip-edited.
         if self.is_layer_locked(handle) {
@@ -2351,6 +2384,7 @@ impl Scene {
         let dim_line_follow = (grip_id == 3)
             .then(|| self.dimension_text_drag_origin(handle))
             .flatten();
+        self.give_automatic_dimension_text_its_point(handle, grip_id, &apply);
         if let Some(entity) = self.session.document.get_entity_mut(handle) {
             crate::entities::dispatch::apply_grip(entity, grip_id, apply);
             if let (Some(old_text), EntityType::Dimension(dim)) = (dim_line_follow, entity) {
