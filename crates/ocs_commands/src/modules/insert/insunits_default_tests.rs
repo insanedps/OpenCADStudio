@@ -1,7 +1,7 @@
 //! INSUNITSDEFSOURCE and INSUNITSDEFTARGET: the units that a side with
 //! INSUNITS 0 takes for the scale of an inserted block or drawing.
 
-use super::insert_block::insert_unit_scale;
+use super::insert_block::{insert_unit_scale, target_units};
 use crate::modules::draw::defaults;
 
 const UNITLESS: i16 = 0;
@@ -73,4 +73,17 @@ fn a_default_outside_the_codes_is_held_to_them() {
     );
     defaults::set_insunits_def_target(-3);
     assert_eq!(defaults::get_insunits_def_target(), 0);
+}
+
+#[test]
+fn the_target_units_are_insunits_or_insunitsdeftarget() {
+    assert_eq!(target_units(UNITLESS), UNITLESS, "both 0 by default");
+    assert_eq!(target_units(METERS), METERS);
+    defaults::set_insunits_def_target(INCHES);
+    assert_eq!(target_units(UNITLESS), INCHES);
+    assert_eq!(
+        target_units(METERS),
+        METERS,
+        "a drawing with units keeps them"
+    );
 }
