@@ -344,7 +344,7 @@ impl OpenCADStudio {
                         dxf.gradient_color.enabled = false;
                     }
                     if let Some(model) = self.tabs[i].scene.models.hatches.get_mut(&handle) {
-                        model.pattern = entry.gpu.clone();
+                        model.pattern = crate::scene::model::hatch_patterns::drawing_pattern(entry);
                         model.name = name.clone();
                     }
                 }

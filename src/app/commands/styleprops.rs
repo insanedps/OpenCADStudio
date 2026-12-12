@@ -166,6 +166,8 @@ impl OpenCADStudio {
                                         | "PICKBOX"
                                         | "PICKDRAG"
                                         | "SCALEPICKMODE"
+                                        | "INSUNITSDEFSOURCE"
+                                        | "INSUNITSDEFTARGET"
                                         | "PICKFIRST"
                                         | "APERTURE"
                                         | "HPASSOC"
@@ -264,7 +266,10 @@ impl OpenCADStudio {
                     if name == "PDMODE" || name == "PDSIZE" {
                         self.tabs[i].scene.invalidate_point_dependencies();
                     }
-                    if matches!(name.as_str(), "LUNITS" | "LUPREC" | "AUNITS" | "AUPREC") {
+                    if matches!(
+                        name.as_str(),
+                        "LUNITS" | "LUPREC" | "AUNITS" | "AUPREC" | "UNITMODE" | "MEASUREMENT"
+                    ) {
                         crate::entities::common::set_unit_context(
                             crate::entities::common::UnitContext::from_header(
                                 &self.tabs[i].scene.session.document.header,

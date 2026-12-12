@@ -63,6 +63,10 @@ mod bricscad_visibility_tests;
 mod visibilitystates_tests;
 pub(crate) use crate::calc;
 mod command_driver;
+#[cfg(test)]
+mod hatch_imperial_tests;
+#[cfg(test)]
+mod measurement_setvar_tests;
 pub(crate) use crate::modules::annotate::extraction_catalog;
 mod attr_editor;
 mod insert_attributes;
@@ -72,6 +76,8 @@ mod insert_attributes_tests;
 mod insert_units_tests;
 #[cfg(test)]
 mod ifccad_instance_clip_tests;
+#[cfg(test)]
+mod insunits_default_tests;
 #[cfg(test)]
 mod work_count_tests;
 pub(crate) use command_driver::{copy_to_clipboard_kernel, paste_entities_kernel, PasteSpace};

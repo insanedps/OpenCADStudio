@@ -16,7 +16,7 @@ ribbon: Insert tab › Reference panel
 1. **Path to PDF file to attach:** type the file path.
 2. **Enter page number or [?] <1>:** type a page number. Type `?` to list the pages of the file.
 3. **Specify insertion point:**
-4. **Specify scale factor or [Unit] <1>:** type a scale factor (`=1/50`; a unit name does not work), or **Unit** (`U`) to scale from a unit: MM, Centimeter, Meter, Kilometer, Inch, Foot, Yard, MILe or Unitless.
+4. **Specify scale factor or [Unit] <1>:** type a scale factor (`=1/50`; a unit name does not work), or **Unit** (`U`) to scale from a unit: MM, Centimeter, Meter, Kilometer, Inch, Foot, Yard, MILe or Unitless. The first choice is the drawing's unit ([`INSUNITS`](INSUNITS-System-Variable)), or [`INSUNITSDEFTARGET`](INSUNITSDEFTARGET-System-Variable) when the drawing has none.
 5. **Specify rotation:** an angle in the drawing's angle unit, or name a unit (`100g`). The rotation of the last attached underlay is offered as the default.
 
 You can also type the file path right after the command name, for example `-PDFATTACH plan.pdf`.

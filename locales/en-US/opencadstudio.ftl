@@ -367,6 +367,8 @@ options =
     .right-click-mode-shortcut-menu = Shortcut menu
     .right-click-mode-time-sensitive = Time-sensitive (quick click = Enter)
     .right-click-mode-enter-first = Enter first, second click = menu
+    .context-submenus-beside = Open submenus to the side
+    .context-submenus-beside-help = On: a submenu of the right-click menu opens beside it, as in other menus. Off: it opens inside the menu, under its row.
 
 command-line =
     .ready = Open CAD Studio ready.
@@ -2064,6 +2066,10 @@ common =
     .picked-scale-factor-scalepickmode = Picked SCALE Factor (SCALEPICKMODE)
     .scale-pick-distance-from-base-point = Distance from base point
     .scale-pick-relative-to-selection-size = Relative to selection size
+    .insunitsdef-source-content-units = Source content units
+    .insunitsdef-target-drawing-units = Target drawing units
+    .insunitsdef-source-description = The units of an inserted block or drawing that has no insertion unit (INSUNITS 0). Unitless: it is not scaled.
+    .insunitsdef-target-description = The units of the current drawing when it has no insertion unit (INSUNITS 0), for the scale of inserted content.
     .selection-two-clicks = Two clicks
     .selection-press-and-drag = Press and drag
     .selection-two-clicks-or-drag = Two clicks or drag
@@ -3420,6 +3426,8 @@ draw =
     .image-specify-insertion-point-or-georeferenced-name = IMAGE  Specify insertion point or [Georeferenced] <Georeferenced> (__ocs_arg_name__):
     .georeferenced = Georeferenced
     .image-specify-width-drag-right = IMAGE  Specify width (drag right):
+    .pasteclip-specify-insertion-point-name = PASTECLIP  Specify insertion point (__ocs_arg_name__):
+    .pasteclip-specify-size-drag-default = PASTECLIP  Specify size (drag) <default size>:
     .invert-off = Invert: off
     .invert-on = Invert: on
     .line-specify-first-point = LINE  Specify first point:

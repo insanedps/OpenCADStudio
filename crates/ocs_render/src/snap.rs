@@ -1964,9 +1964,6 @@ impl Snapper {
         best.map(|(hit, _)| hit)
     }
 
-    /// Keep an acquired discrete point only while it is independently found
-    /// among this frame's *real* candidates. Hysteresis avoids oscillation
-    /// between nearly equidistant block vertices without phantom old snaps.
     /// Keep [`Self::centre_cue`] current for the cursor: the hovered curve
     /// with a centre marks it, with Center on its centre (circle, arc,
     /// ellipse) and with Geometric Center on the centre of a closed shape
@@ -2024,6 +2021,9 @@ impl Snapper {
         }
     }
 
+    /// Keep an acquired discrete point only while it is independently found
+    /// among this frame's *real* candidates. Hysteresis avoids oscillation
+    /// between nearly equidistant block vertices without phantom old snaps.
     pub fn snap_discrete_preview_stable<W: WireSource + ?Sized>(
         &self,
         cursor_screen: Point,
