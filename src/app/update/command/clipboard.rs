@@ -286,10 +286,10 @@ impl OpenCADStudio {
     }
 
     /// Attach a clipboard image (a pasted screenshot) the way the IMAGE
-    /// command's pick does: register the bytes name-keyed, decode for the
-    /// file's true pixel size, then commit the entity — but placed directly
-    /// at the cursor (0,0 before any pointer move) with the command's
-    /// default width, skipping the pick prompts a paste should not run.
+    /// command does: register the bytes name-keyed, decode for the file's
+    /// true pixel size, then ask for the insertion point (the outline follows
+    /// the cursor) and place it at the IMAGE command's default width, one
+    /// unit per 100 px.
     pub(in crate::app) fn paste_clipboard_image(&mut self, name: String, bytes: Vec<u8>) -> Task<Message> {
         let i = self.active_tab;
         if self.tabs[i].is_start {
@@ -305,26 +305,7 @@ impl OpenCADStudio {
             return Task::none();
         };
         let (pixels_w, pixels_h) = (decoded.source_width, decoded.source_height);
-        // Same default footprint as the IMAGE command's Enter placement: one
-        // world unit per 100 px (min 1), height from the true aspect ratio.
-        let width = (pixels_w as f64 / 100.0).max(1.0);
-        let aspect = if pixels_h == 0 {
-            1.0
-        } else {
-            pixels_w as f64 / pixels_h as f64
-        };
-        let height = width / aspect;
-        let origin = self.tabs[i].last_cursor_world;
-        let mut image = document::entities::RasterImage::with_size(
-            &name,
-            document::types::Vector3::new(origin.x, origin.y, origin.z),
-            pixels_w as f64,
-            pixels_h as f64,
-            width,
-            height,
-        );
-        image.flags = document::entities::ImageDisplayFlags::SHOW_IMAGE
-            | document::entities::ImageDisplayFlags::USE_CLIPPING_BOUNDARY;
+        use crate::command::CadCommand;
         let short = std::path::Path::new(&name)
             .file_name()
             .and_then(|n| n.to_str())
@@ -340,9 +321,21 @@ impl OpenCADStudio {
             )
             .as_ref(),
         );
-        self.apply_cmd_result(crate::command::CmdResult::Edit(DocumentEdit::CommitAndExit(
-            document::EntityType::RasterImage(image),
-        )))
+        let mut cmd = crate::modules::draw::draw::raster_image::ImageCommand::pasted(
+            name, pixels_w, pixels_h,
+        );
+        self.reset_command_start_state(i);
+        let plane = if self.tabs[i].editing_model_space() {
+            self.tabs[i].ucs_xform().working_plane()
+        } else {
+            crate::command::WorkingPlane::default()
+        };
+        cmd.set_working_plane(plane);
+        self.command_line.push_info(&cmd.prompt());
+        self.tabs[i].active_cmd = Some(Box::new(cmd));
+        self.sync_dyn_fields();
+        self.refresh_active_cmd_preview(i);
+        self.focus_cmd_input()
     }
 
 }
