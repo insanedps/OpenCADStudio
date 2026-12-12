@@ -3720,22 +3720,21 @@ fn setvar_frame(
         match &value {
             Some(value) => match value.parse::<i16>() {
                 Ok(mode @ 0..=2) => {
-                    if current != mode {
-                        let changed_kinds: Vec<_> = frame_kind.map_or_else(
-                            || {
-                                crate::scene::frame::ALL_KINDS
-                                    .into_iter()
-                                    .filter(|kind| {
-                                        crate::scene::frame::mode(
-                                            &app.tabs[i].scene.session.document,
-                                            *kind,
-                                            app.prefs.image_frame,
-                                        ) != mode
-                                    })
-                                    .collect()
-                            },
-                            |kind| vec![kind],
-                        );
+                    // A value equal to the profile's still lands in a drawing
+                    // that has none of its own, so the file carries it.
+                    let changed_kinds: Vec<_> = frame_kind
+                        .map_or_else(|| crate::scene::frame::ALL_KINDS.to_vec(), |kind| vec![kind])
+                        .into_iter()
+                        .filter(|kind| {
+                            crate::scene::frame::needs_write(
+                                &app.tabs[i].scene.session.document,
+                                *kind,
+                                mode,
+                                app.prefs.image_frame,
+                            )
+                        })
+                        .collect();
+                    if !changed_kinds.is_empty() {
                         app.push_undo_snapshot(i, name);
                         if let Some(kind) = frame_kind {
                             crate::scene::frame::set_mode(
