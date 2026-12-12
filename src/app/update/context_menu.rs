@@ -316,6 +316,7 @@ impl OpenCADStudio {
             sel.menu.open(at);
             sel.menu.drop = true;
         }
+        self.command_line.collapse_overlay_lines();
         self.menus.menu_bar_popup = None;
         self.menus.context_menu_editing = None;
         self.unfocus_widgets()
@@ -541,6 +542,7 @@ impl OpenCADStudio {
                 .unwrap_or(iced::Point::new(40.0, 40.0));
             sel.menu.open(at);
             drop(sel);
+            self.command_line.collapse_overlay_lines();
             self.current_context_menu()
                 .selectable()
                 .iter()
