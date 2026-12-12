@@ -342,7 +342,12 @@ pub fn fill_pattern(
     match fill {
         HatchFill::Solid => ("SOLID".into(), HatchPattern::Solid),
         HatchFill::Pattern(name) => crate::scene::model::hatch_patterns::find(name)
-            .map(|entry| (entry.name.clone(), entry.gpu.clone()))
+            .map(|entry| {
+                (
+                    entry.name.clone(),
+                    crate::scene::model::hatch_patterns::drawing_pattern(entry),
+                )
+            })
             .unwrap_or_else(|| ("SOLID".into(), HatchPattern::Solid)),
         HatchFill::User { spacing, double } => {
             let family = |angle_deg: f32| PatFamily {

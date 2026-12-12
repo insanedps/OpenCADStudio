@@ -34,9 +34,60 @@ pub fn find(name: &str) -> Option<&'static PatternEntry> {
     catalog().iter().find(|e| e.name.eq_ignore_ascii_case(name))
 }
 
+// ── Imperial drawings ─────────────────────────────────────────────────────
+
+/// What a catalog pattern's sizes are multiplied by in a drawing with this
+/// MEASUREMENT. The catalog is metric. A drawing with MEASUREMENT 0
+/// (imperial) takes the same patterns in inches, 1/25.4 the size, as the
+/// imperial pattern file of the Reference Application holds them. The ISO
+/// patterns are millimetre patterns in both files and keep their size.
+pub fn unit_factor(name: &str, measurement: i16) -> f64 {
+    let upper = name.to_ascii_uppercase();
+    let iso = upper.starts_with("ISO") || upper.starts_with("ACAD_ISO");
+    if measurement == 0 && !iso {
+        1.0 / 25.4
+    } else {
+        1.0
+    }
+}
+
+/// The pattern for the shader at its size in a drawing with this
+/// MEASUREMENT.
+pub fn pattern_at(entry: &PatternEntry, measurement: i16) -> HatchPattern {
+    let factor = unit_factor(&entry.name, measurement) as f32;
+    match &entry.gpu {
+        HatchPattern::Pattern(families) if factor != 1.0 => HatchPattern::Pattern(
+            families
+                .iter()
+                .map(|family| PatFamily {
+                    x0: family.x0 * factor,
+                    y0: family.y0 * factor,
+                    dx: family.dx * factor,
+                    dy: family.dy * factor,
+                    dashes: family.dashes.iter().map(|dash| dash * factor).collect(),
+                    ..family.clone()
+                })
+                .collect(),
+        ),
+        pattern => pattern.clone(),
+    }
+}
+
+/// [`pattern_at`] for the current drawing: its MEASUREMENT comes through
+/// the unit context, which each message seeds from the active drawing.
+pub fn drawing_pattern(entry: &PatternEntry) -> HatchPattern {
+    pattern_at(entry, crate::entities::common::unit_context().measurement)
+}
+
 // ── DXF export ────────────────────────────────────────────────────────────
 
+/// The pattern lines a hatch stores, at the pattern's size in the current
+/// drawing (see [`drawing_pattern`]).
 pub fn build_dxf_pattern(entry: &PatternEntry) -> DxfPattern {
+    let factor = unit_factor(
+        &entry.name,
+        crate::entities::common::unit_context().measurement,
+    );
     let mut pat = DxfPattern::new(&entry.name);
     pat.description = entry.description.clone();
     for ln in &entry.pat_lines {
@@ -50,12 +101,12 @@ pub fn build_dxf_pattern(entry: &PatternEntry) -> DxfPattern {
         // 45° collapsed 3.175 → 2.245). Rotate local → world by the line angle
         // so the offset is format-correct and round-trips to the exact spacing.
         let (ca, sa) = (angle_rad.cos(), angle_rad.sin());
-        let (ldx, ldy) = (ln.dx as f64, ln.dy as f64);
+        let (ldx, ldy) = (ln.dx as f64 * factor, ln.dy as f64 * factor);
         pat.lines.push(HatchPatternLine {
             angle: angle_rad,
-            base_point: Vector2::new(ln.x0 as f64, ln.y0 as f64),
+            base_point: Vector2::new(ln.x0 as f64 * factor, ln.y0 as f64 * factor),
             offset: Vector2::new(ldx * ca - ldy * sa, ldx * sa + ldy * ca),
-            dash_lengths: ln.dashes.iter().map(|&d| d as f64).collect(),
+            dash_lengths: ln.dashes.iter().map(|&d| d as f64 * factor).collect(),
         });
     }
     pat
