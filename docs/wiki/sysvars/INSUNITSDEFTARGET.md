@@ -15,4 +15,5 @@ related: INSUNITS, INSUNITSDEFSOURCE, INSERT, UNITS
 ## Notes
 - The value is used for the current drawing when its [`INSUNITS`](INSUNITS-System-Variable) is 0 (Unitless). The scale of the inserted reference is then the ratio of the two units, as for content with its own units.
 - The default is 0, so a unitless block keeps its size. Set 1 (Inches) to scale it as the Reference Application does by default.
+- The same units scale a model that [`IMPORT`](IMPORT-Command) reads into such a drawing, and are the first choice of the **Unit** option of [`PDFATTACH`](PDFATTACH-Command), `DWFATTACH` and `DGNATTACH`.
 - Set it in **Options** › **User Preferences** › **Insertion scale** › **Target drawing units**.
