@@ -533,12 +533,83 @@ pub fn apply_explode_replacements(
 ) -> usize {
     let exploded = replacements.len();
     let handles: Vec<Handle> = replacements.iter().map(|(h, _)| *h).collect();
+    let links = dynamic_member_links(&scene.session.document, &handles);
     scene.erase_entities_exact(&handles);
     // One geometry bump for every piece: a bump each overflowed the change
     // journal past 256 pieces and rebuilt every derived cache in full.
     let pieces: Vec<EntityType> = replacements.into_iter().flat_map(|(_, pieces)| pieces).collect();
-    scene.add_entities(pieces);
+    let added = scene.add_entities(pieces);
+    if !links.is_empty() {
+        relink_dynamic_pieces(&mut scene.session.document, &added, &links);
+    }
     exploded
+}
+
+/// The graphs of the dynamic references nested in the exploded block
+/// references, by the evaluated block they show: a piece showing the same
+/// block takes a copy, so it stays dynamic (#4801).
+fn dynamic_member_links(
+    document: &Document,
+    sources: &[Handle],
+) -> Vec<(String, crate::scene::clipboard::ClipExtObjects)> {
+    let mut links: Vec<(String, crate::scene::clipboard::ClipExtObjects)> = Vec::new();
+    for source in sources {
+        let Some(EntityType::Insert(insert)) = document.get_entity(*source) else {
+            continue;
+        };
+        let Some(record) = document.block_records.get(&insert.block_name) else {
+            continue;
+        };
+        for member in crate::scene::block_authoring::members(document, record.handle) {
+            let Some(EntityType::Insert(nested)) = document.get_entity(member) else {
+                continue;
+            };
+            if nested.common.xdictionary_handle.is_none()
+                || links.iter().any(|(name, _)| name.eq_ignore_ascii_case(&nested.block_name))
+            {
+                continue;
+            }
+            let own = document.block_records.get(&nested.block_name).map(|r| r.handle);
+            if document.dynamic_definition_for_insert(member) == own {
+                continue;
+            }
+            let captured = crate::scene::clipboard::ClipboardDeps::capture_extension_objects(
+                document,
+                &[EntityType::Insert(nested.clone())],
+            );
+            if let Some(capture) = captured.into_iter().find(|c| c.attribute_index.is_none()) {
+                links.push((nested.block_name.clone(), capture));
+            }
+        }
+    }
+    links
+}
+
+fn relink_dynamic_pieces(
+    document: &mut Document,
+    pieces: &[Handle],
+    links: &[(String, crate::scene::clipboard::ClipExtObjects)],
+) {
+    for &piece in pieces {
+        let Some(EntityType::Insert(insert)) = document.get_entity(piece) else {
+            continue;
+        };
+        let Some((_, capture)) = links
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&insert.block_name))
+        else {
+            continue;
+        };
+        let root = crate::scene::clipboard::kernel::recreate_ext_subtree(
+            document,
+            capture,
+            Some(piece),
+            &Default::default(),
+        );
+        if let (Some(root), Some(entity)) = (root, document.get_entity_mut(piece)) {
+            entity.common_mut().xdictionary_handle = Some(root);
+        }
+    }
 }
 
 fn explode_leader(leader: &document::entities::Leader, doc: &Document) -> Vec<EntityType> {
