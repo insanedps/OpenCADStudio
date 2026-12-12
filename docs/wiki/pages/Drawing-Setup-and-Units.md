@@ -36,6 +36,10 @@ Whatever format is set, you can type values in it: `5'-6 1/2"` in architectural 
 
 `INSUNITS` labels what one drawing unit measures. Nothing moves when you change it. Its job is to tell other drawings how to read this one: when a block, drawing or reference is inserted, its units and the target's units decide the scale, so a detail drawn in millimetres lands at the right size in a plan drawn in metres.
 
+## Imperial and metric drawings
+
+A drawing records whether it is imperial or metric (MEASUREMENT: 0 imperial, 1 metric). A new drawing is metric. A drawing from an imperial template or user can be imperial. In an imperial drawing, a new hatch uses each pattern at its size in inches, so a pattern looks the same at scale 1 in both kinds of drawing. The ISO patterns keep their millimetre size.
+
 ## Converting a drawing
 
 `DWGUNITS` converts the drawing to another unit: it changes the unit label **and** scales the geometry, so a drawing in inches becomes the same drawing in millimetres. Use it when you really want the numbers to change.
