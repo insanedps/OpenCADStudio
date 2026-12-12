@@ -38,7 +38,7 @@ thread_local! {
     static HELIX_COUNTER_CLOCKWISE: Cell<bool> = const { Cell::new(true) };
     static FILLET_TRIM:     Cell<bool> = const { Cell::new(true) };   // TRIMMODE
     static PELLIPSE:        Cell<bool> = const { Cell::new(false) };  // ELLIPSE draws a polyline
-    static SCALE_PICK_MODE: Cell<u8>   = const { Cell::new(0) };      // SCALEPICKMODE
+    static SCALE_PICK_MODE: Cell<u8>   = const { Cell::new(1) };      // SCALEPICKMODE
     static ISO_AXES: Cell<Option<[f64; 2]>> = const { Cell::new(None) }; // isometric drafting axes
 }
 
