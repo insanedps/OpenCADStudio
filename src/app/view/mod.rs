@@ -5656,7 +5656,8 @@ fn start_page_content<'a>(
     templates: Option<&'a [std::path::PathBuf]>,
     shown: StartPanels,
 ) -> Element<'a, Message> {
-    // Alex's test builds: no Tutorials / Discussions / Supporters, no product name.
+    // Alex's test builds: no Tutorials / Discussions / Supporters, no product name,
+    // no Donate / Send Feedback / Reddit buttons.
     let shown = StartPanels { tutorials: false, discussions: false, ..shown };
     let show_recent = shown.recent;
 
@@ -5690,7 +5691,7 @@ fn start_page_content<'a>(
     };
 
     // Donate — the prominent call-to-action, using the theme's danger role.
-    let donate_btn = {
+    let _donate_btn = {
         button(
             row![
                 crate::ui::icons::themed_danger_text(crate::ui::icons::HEART, 14.0),
@@ -5763,7 +5764,6 @@ fn start_page_content<'a>(
             }
         },
         outline_btn(crate::tr!("start", "open-file"), Message::FileOpen(FileOpenMsg::OpenFile)).into(),
-        donate_btn.into(),
     ])
     .spacing_x(crate::ui::style::start_metrics::ACTION_GAP)
     .row_h(48.0)
@@ -5771,14 +5771,6 @@ fn start_page_content<'a>(
 
     #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut secondary_items: Vec<Element<'a, Message>> = vec![
-        outline_btn(
-            crate::tr!("start", "send-feedback"),
-            Message::Ribbon(RibbonMsg::ToolClick {
-                tool_id: "REPORT".to_string(),
-                event: crate::modules::ModuleEvent::Command("REPORT".to_string()),
-            }),
-        )
-        .into(),
         outline_btn(crate::tr!("action", "options"), Message::Options(OptionsMsg::Open)).into(),
     ];
     secondary_items
@@ -5814,7 +5806,7 @@ fn start_page_content<'a>(
         .row_h(44.0)
         .report_natural_width(action_width_out.clone());
 
-    let reddit_btn = button(
+    let _reddit_btn = button(
         row![
             iced::widget::svg(iced::widget::svg::Handle::from_memory(include_bytes!(
                 "../../../assets/icons/reddit.svg"
@@ -5881,8 +5873,6 @@ fn start_page_content<'a>(
         Space::new().height(iced::Length::Fixed(crate::ui::style::start_metrics::GAP_L)),
         container(secondary_row).center_x(Fill),
         Space::new().height(iced::Length::Fixed(crate::ui::style::start_metrics::GAP_L)),
-        container(reddit_btn).center_x(Fill),
-        Space::new().height(iced::Length::Fixed(20.0)),
         sponsors,
         Space::new().height(iced::Length::Fixed(52.0)),
     ]
