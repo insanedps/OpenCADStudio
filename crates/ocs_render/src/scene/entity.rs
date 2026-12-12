@@ -4174,13 +4174,14 @@ impl Scene {
     /// What a blank document gets on top of the codec's defaults: the
     /// standard linetypes and a compatible page setup on every paper layout.
     pub fn populate_new_drawing_defaults(&mut self) {
+        // Metric before the linetypes go in: they take the drawing's sizes.
+        self.session.document.header.measurement = 1;
         crate::catalog::linetypes::populate_document(&mut self.session.document);
         // The visual styles of the reference's new drawing.
         crate::catalog::visual_styles::populate_document(&mut self.session.document);
         // A new drawing is metric, as the reference's new drawing: metre
-        // insertion units, metric measurement, and the ISO-25 dimension style
-        // current. Standard stays available for imperial work.
-        self.session.document.header.measurement = 1;
+        // insertion units, metric measurement (set above), and the ISO-25
+        // dimension style current. Standard stays available for imperial work.
         self.session.document.header.insertion_units = 6;
         // And the metric template's limits, an A3 sheet from the origin:
         // ZOOM All, and the view a new drawing opens on, show the origin at
