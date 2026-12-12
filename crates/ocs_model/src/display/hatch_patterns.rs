@@ -37,14 +37,15 @@ pub fn find(name: &str) -> Option<&'static PatternEntry> {
 // ── Imperial drawings ─────────────────────────────────────────────────────
 
 /// What a catalog pattern's sizes are multiplied by in a drawing with this
-/// MEASUREMENT. The catalog is metric. A drawing with MEASUREMENT 0
-/// (imperial) takes the same patterns in inches, 1/25.4 the size, as the
-/// imperial pattern file of the Reference Application holds them. The ISO
-/// patterns are millimetre patterns in both files and keep their size.
+/// MEASUREMENT. The bundled pattern file is metric. A drawing with
+/// MEASUREMENT 0 (imperial) takes its patterns in inches, 1/25.4 the size,
+/// as the imperial pattern file of the Reference Application holds them.
+/// The ISO patterns are millimetre patterns in both files and keep their
+/// size, and so do the patterns of a user's own `.pat` file.
 pub fn unit_factor(name: &str, measurement: i16) -> f64 {
     let upper = name.to_ascii_uppercase();
     let iso = upper.starts_with("ISO") || upper.starts_with("ACAD_ISO");
-    if measurement == 0 && !iso {
+    if measurement == 0 && !iso && crate::catalog::patterns::is_bundled(name) {
         1.0 / 25.4
     } else {
         1.0
