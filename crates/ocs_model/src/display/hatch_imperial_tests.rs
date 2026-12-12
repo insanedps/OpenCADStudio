@@ -36,6 +36,14 @@ fn an_imperial_drawing_takes_the_patterns_in_inches() {
 }
 
 #[test]
+fn a_pattern_from_a_users_own_file_keeps_its_size() {
+    // Not in the bundled file: a user's own `.pat` adds such names.
+    assert_eq!(unit_factor("MY_OWN_PATTERN", IMPERIAL), 1.0);
+    assert!(crate::catalog::patterns::is_bundled("ansi31"));
+    assert!(!crate::catalog::patterns::is_bundled("MY_OWN_PATTERN"));
+}
+
+#[test]
 fn the_iso_patterns_keep_their_millimetre_size() {
     assert_eq!(unit_factor("ISO02W100", IMPERIAL), 1.0);
     assert_eq!(unit_factor("ACAD_ISO02W100", IMPERIAL), 1.0);
