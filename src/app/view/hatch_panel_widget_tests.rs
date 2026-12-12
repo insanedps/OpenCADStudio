@@ -251,3 +251,26 @@ fn hatchedit_panel_does_not_keep_what_was_typed_for_the_last_hatch() {
     assert_eq!(drafts.scale, None, "no scale typed for this edit");
     assert_eq!(drafts.transparency, None, "no transparency typed for this edit");
 }
+
+/// In a short window (a raised UI scale leaves fewer units of height) the
+/// panel's OK and Cancel stay on screen: its settings scroll above them.
+#[test]
+fn the_panel_buttons_stay_on_screen_in_a_short_window() {
+    let _guard = crate::headless_ui_lock();
+    let mut app = hatching();
+    let short = iced::Size::new(1200.0, 520.0);
+    app.win_size = (short.width, short.height);
+    // The drawing area in that window, as its resize reports it.
+    let i = app.active_tab;
+    app.tabs[i].scene.selection.borrow_mut().view.vp_size = (900.0, 380.0);
+    let mut ui = Simulator::with_size(Default::default(), short, app.view_main());
+    for key in ["ok", "cancel"] {
+        let found = ui.find(label(key)).expect("the button is there");
+        let b = found.bounds();
+        let seen = found.visible_bounds();
+        assert!(
+            seen.is_some_and(|v| (v.height - b.height).abs() < 0.5 && b.y + b.height <= short.height),
+            "{key} at {b:?}, seen {seen:?}, window {short:?}"
+        );
+    }
+}

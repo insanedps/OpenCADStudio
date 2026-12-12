@@ -3189,9 +3189,20 @@ bg={bg_ms:.1}ms n={view_count}"
                         .map(|layer| layer.name.clone())
                         .collect();
                     layers.sort_by_key(|name| name.to_lowercase());
+                    // It fits between its top and the command line.
+                    let top = 40.0;
+                    let max_height = tab.scene.selection.borrow().view.vp_size.1
+                        - top
+                        - command_line_inset(self)
+                        - 8.0;
                     viewport_stack = viewport_stack.push(position_canvas_overlay(
-                        iced::Point::new(12.0, 40.0),
-                        crate::ui::window::hatch_panel::view(settings, &self.hatch_ui.hatch_drafts, layers),
+                        iced::Point::new(12.0, top),
+                        crate::ui::window::hatch_panel::view(
+                            settings,
+                            &self.hatch_ui.hatch_drafts,
+                            layers,
+                            max_height,
+                        ),
                     ));
                 }
             }
