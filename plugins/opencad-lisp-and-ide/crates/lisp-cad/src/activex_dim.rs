@@ -84,9 +84,10 @@ type Override = (i16, (i16, DxfValue));
 fn dstyle_record(br: &dyn CadBridge, handle: u64) -> Option<Records> {
     let records = br.ent_get(handle, Some(&[DSTYLE_APP.to_string()])).ok()?;
     records.into_iter().find_map(|(code, value)| match value {
-        DxfValue::XData(apps) if code == -3 => {
-            apps.into_iter().find(|(app, _)| app.eq_ignore_ascii_case(DSTYLE_APP)).map(|(_, r)| r)
-        }
+        DxfValue::XData(apps) if code == -3 => apps
+            .into_iter()
+            .find(|(app, _)| app.eq_ignore_ascii_case(DSTYLE_APP))
+            .map(|(_, r)| r),
         _ => None,
     })
 }
@@ -103,10 +104,13 @@ fn dstyle_overrides(record: &Records) -> Option<Vec<Override>> {
         if *code != 1070 {
             continue;
         }
-        let (Some(var), Some(typed)) = (match value {
-            DxfValue::Int(n) => i16::try_from(*n).ok(),
-            _ => None,
-        }, it.next()) else {
+        let (Some(var), Some(typed)) = (
+            match value {
+                DxfValue::Int(n) => i16::try_from(*n).ok(),
+                _ => None,
+            },
+            it.next(),
+        ) else {
             break;
         };
         out.push((var, typed.clone()));
@@ -115,7 +119,10 @@ fn dstyle_overrides(record: &Records) -> Option<Vec<Override>> {
 }
 
 fn dstyle_record_from(overrides: &[Override]) -> Records {
-    let mut record = vec![(1000, DxfValue::Str(DSTYLE_TAG.into())), (1002, DxfValue::Str("{".into()))];
+    let mut record = vec![
+        (1000, DxfValue::Str(DSTYLE_TAG.into())),
+        (1002, DxfValue::Str("{".into())),
+    ];
     for (var, typed) in overrides {
         record.push((1070, DxfValue::Int(i64::from(*var))));
         record.push(typed.clone());
@@ -158,7 +165,12 @@ pub(crate) fn has_property(records: &Records, prop: &str, write: bool) -> bool {
 }
 
 /// `None`: not a property of its own, the common ones answer.
-pub(crate) fn get_property(br: &dyn CadBridge, handle: u64, records: &Records, prop: &str) -> Option<Value> {
+pub(crate) fn get_property(
+    br: &dyn CadBridge,
+    handle: u64,
+    records: &Records,
+    prop: &str,
+) -> Option<Value> {
     if prop == "OBJECTNAME" {
         return match kind(records) {
             0 => Some(Value::Str("AcDbRotatedDimension".into())),
@@ -216,13 +228,17 @@ pub(crate) fn put_property(
             "TEXTHEIGHT" => {
                 let height = val_to_f64(val)?;
                 if !height.is_finite() || height <= 0.0 {
-                    return Err(LispError::Cad("The text height must be greater than zero".into()));
+                    return Err(LispError::Cad(
+                        "The text height must be greater than zero".into(),
+                    ));
                 }
                 // Only this dimension's own DIMTXT changes; the other overrides stay.
                 let mut overrides = match dstyle_record(br, handle) {
                     None => Vec::new(),
                     Some(record) => dstyle_overrides(&record).ok_or_else(|| {
-                        LispError::Cad("This dimension's ACAD data is not a dimension variable list".into())
+                        LispError::Cad(
+                            "This dimension's ACAD data is not a dimension variable list".into(),
+                        )
                     })?,
                 };
                 let typed = (1040, DxfValue::Real(height));
@@ -230,7 +246,13 @@ pub(crate) fn put_property(
                     Some(slot) => slot.1 = typed,
                     None => overrides.push((DIMTXT_CODE, typed)),
                 }
-                (-3, DxfValue::XData(vec![(DSTYLE_APP.to_string(), dstyle_record_from(&overrides))]))
+                (
+                    -3,
+                    DxfValue::XData(vec![(
+                        DSTYLE_APP.to_string(),
+                        dstyle_record_from(&overrides),
+                    )]),
+                )
             }
             "TEXTROTATION" => (53, DxfValue::Real(val_to_f64(val)?)),
             "ROTATION" => (50, DxfValue::Real(val_to_f64(val)?)),

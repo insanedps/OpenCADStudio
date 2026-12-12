@@ -10923,7 +10923,11 @@ mod tests {
           (vla-put-TextHeight a 0.5)
           (show "AGAIN" (vla-get-TextHeight a))
         "#;
-        assert!(eval_lisp_expr(code, &mut host), "{:?}", host.captured_output.lock().unwrap());
+        assert!(
+            eval_lisp_expr(code, &mut host),
+            "{:?}",
+            host.captured_output.lock().unwrap()
+        );
         let out = host.captured_output.lock().unwrap().join("|");
         for want in [
             r#"DEFAULT=(0.18 4.0)"#,
