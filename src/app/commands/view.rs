@@ -1069,6 +1069,7 @@ fn start_popmenu(app: &mut OpenCADStudio, _command_text: &str, _i: usize) -> Opt
         sel.menu.open(at);
         sel.menu.user = true;
     }
+    app.command_line.collapse_overlay_lines();
     app.menus.menu_bar_popup = None;
     app.menus.context_menu_editing = None;
     Some(app.unfocus_widgets())

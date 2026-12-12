@@ -402,6 +402,9 @@ impl OpenCADStudio {
                 self.menus.context_menu_editing = None;
                 sel.menu.open(click_pos);
                 drop(sel);
+                // The notifications above the command line go now, not
+                // while the menu is open (#334).
+                self.command_line.collapse_overlay_lines();
                 // Take the keyboard away from the command-line field so keys
                 // reach the menu through the global subscription; the field
                 // is re-focused when the menu closes.

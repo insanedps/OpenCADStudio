@@ -364,22 +364,6 @@ impl ContextMenu {
         h
     }
 
-    /// The height with its tallest submenu open (and the others as they
-    /// are): what the menu may grow to while it is open.
-    pub fn tallest_height(&self) -> f32 {
-        let closed_extra = self
-            .rows
-            .iter()
-            .filter_map(|row| match row {
-                MenuRow::Submenu { items, open: false, .. } => {
-                    Some(items.len() as f32 * MENU_ROW_H)
-                }
-                _ => None,
-            })
-            .fold(0.0, f32::max);
-        self.height() + closed_extra
-    }
-
     /// As wide as the widest row, with its hint or check (a submenu's
     /// items count even while it is closed, so opening it keeps the width).
     fn fit_width(&self) -> f32 {
