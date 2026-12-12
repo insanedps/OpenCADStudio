@@ -100,8 +100,12 @@ pub fn trim_lines_at_arrow_bases(points: &mut [[f32; 3]], bases: &[(Vec3, Vec3)]
         }
         let end = i - 1;
         if end > start {
-            trim_run_end(points, start, start + 1, bases);
-            trim_run_end(points, end, end - 1, bases);
+            if !trim_run_end(points, start, start + 1, bases) {
+                trim_curved_run_end(points, start, end, true, bases);
+            }
+            if !trim_run_end(points, end, end - 1, bases) {
+                trim_curved_run_end(points, start, end, false, bases);
+            }
         }
     }
 }
@@ -125,7 +129,7 @@ pub fn keeps_lines_to_tip() -> bool {
     LINES_TO_TIP.with(|keep| keep.get())
 }
 
-fn trim_run_end(points: &mut [[f32; 3]], at: usize, next: usize, bases: &[(Vec3, Vec3)]) {
+fn trim_run_end(points: &mut [[f32; 3]], at: usize, next: usize, bases: &[(Vec3, Vec3)]) -> bool {
     let p = Vec3::from(points[at]);
     let q = Vec3::from(points[next]);
     for &(tip, base) in bases {
@@ -140,6 +144,57 @@ fn trim_run_end(points: &mut [[f32; 3]], at: usize, next: usize, bases: &[(Vec3,
             continue;
         }
         points[at] = base.to_array();
+        return true;
+    }
+    false
+}
+
+/// The same cut for a curved run (an angular dimension's arc, drawn as many
+/// short chords): when the run leaves an arrow's tip into the arrow's body,
+/// the points closer to the tip than the arrow's length all move to where
+/// the run first gets that far, so the arc starts at the arrow's base.
+fn trim_curved_run_end(
+    points: &mut [[f32; 3]],
+    start: usize,
+    end: usize,
+    from_start: bool,
+    bases: &[(Vec3, Vec3)],
+) {
+    let order: Vec<usize> = if from_start {
+        (start..=end).collect()
+    } else {
+        (start..=end).rev().collect()
+    };
+    let tip_at = Vec3::from(points[order[0]]);
+    for &(tip, base) in bases {
+        let body = base - tip;
+        let len = body.length();
+        if len <= 1e-9 || (tip_at - tip).length() > len * 1e-3 {
+            continue;
+        }
+        // Where the run first gets an arrow length away from the tip.
+        let Some(k) = order
+            .iter()
+            .position(|&j| (Vec3::from(points[j]) - tip).length() >= len)
+        else {
+            continue;
+        };
+        if k == 0 {
+            continue;
+        }
+        // It must head into the arrow: the point it leaves by is near the
+        // base, not off to one side of the arrow.
+        let a = Vec3::from(points[order[k - 1]]);
+        let b = Vec3::from(points[order[k]]);
+        let (da, db) = ((a - tip).length(), (b - tip).length());
+        let t = if db > da { ((len - da) / (db - da)).clamp(0.0, 1.0) } else { 0.0 };
+        let cut = a + (b - a) * t;
+        if (cut - base).length() > len * 0.35 {
+            continue;
+        }
+        for &j in &order[..k] {
+            points[j] = cut.to_array();
+        }
         return;
     }
 }
@@ -430,5 +485,36 @@ impl DimGeom {
             arrow_bases: Vec::new(),
             origin: document::types::Vector3::ZERO,
         }
+    }
+}
+
+#[cfg(test)]
+mod curved_trim_tests {
+    use super::*;
+
+    #[test]
+    fn an_arc_of_short_chords_ends_at_its_arrows_base() {
+        // A quarter arc of radius 10 in 64 chords, a closed arrow of
+        // length 2 at each end pointing along the arc.
+        let mut pts: Vec<[f32; 3]> = (0..=64)
+            .map(|i| {
+                let a = i as f32 / 64.0 * std::f32::consts::FRAC_PI_2;
+                [10.0 * a.cos(), 10.0 * a.sin(), 0.0]
+            })
+            .collect();
+        let tip0 = Vec3::new(10.0, 0.0, 0.0);
+        let a0 = 2.0f32 / 10.0;
+        let base0 = Vec3::new(10.0 * a0.cos(), 10.0 * a0.sin(), 0.0);
+        let tip1 = Vec3::new(0.0, 10.0, 0.0);
+        let base1 = Vec3::new(10.0 * a0.sin(), 10.0 * a0.cos(), 0.0);
+        trim_lines_at_arrow_bases(&mut pts, &[(tip0, base0), (tip1, base1)]);
+        let (len0, len1) = ((base0 - tip0).length(), (base1 - tip1).length());
+        for p in &pts {
+            let p = Vec3::from(*p);
+            assert!((p - tip0).length() >= len0 - 1e-3, "no arc inside the first arrow: {p:?}");
+            assert!((p - tip1).length() >= len1 - 1e-3, "no arc inside the last arrow: {p:?}");
+        }
+        assert!((Vec3::from(pts[0]) - base0).length() < 0.05, "starts at the base");
+        assert!((Vec3::from(pts[64]) - base1).length() < 0.05, "ends at the base");
     }
 }
