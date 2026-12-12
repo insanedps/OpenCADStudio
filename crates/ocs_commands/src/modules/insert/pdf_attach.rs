@@ -777,3 +777,6 @@ inventory::submit!(crate::command::CommandRegistration {
         "-DGNATTACH"
     ]
 });
+
+#[cfg(test)]
+mod units_tests;
