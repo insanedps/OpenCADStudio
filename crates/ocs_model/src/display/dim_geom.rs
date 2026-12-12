@@ -100,14 +100,97 @@ pub fn trim_lines_at_arrow_bases(points: &mut [[f32; 3]], bases: &[(Vec3, Vec3)]
         }
         let end = i - 1;
         if end > start {
-            if !trim_run_end(points, start, start + 1, bases) {
-                trim_curved_run_end(points, start, end, true, bases);
-            }
-            if !trim_run_end(points, end, end - 1, bases) {
-                trim_curved_run_end(points, start, end, false, bases);
+            trim_run_end(points, start, start + 1, bases);
+            trim_run_end(points, end, end - 1, bases);
+        }
+    }
+    // A curve (an angular dimension's arc) comes as chords, each its own run
+    // or one run of many: follow it from the tip to where it leaves the arrow.
+    for &(tip, base) in bases {
+        if let Some((moved, cut)) = curved_cut(points, tip, base) {
+            for index in moved {
+                points[index] = cut.to_array();
             }
         }
     }
+}
+
+/// The cut for a curve leaving an arrow's tip into the arrow's body: it is
+/// followed span by span (chords that share their ends, in one run or
+/// several) to where it first gets an arrow length along the arrow. Every
+/// point under the arrow moves to that crossing, so the curve starts at the
+/// base. The arrowhead's own outline edges (tip to a base corner) stay.
+fn curved_cut(points: &[[f32; 3]], tip: Vec3, base: Vec3) -> Option<(Vec<usize>, Vec3)> {
+    let body = base - tip;
+    let len = body.length();
+    if len <= 1e-9 {
+        return None;
+    }
+    let dir = body / len;
+    let eps = len * 1e-3;
+    let at = |i: usize| Vec3::from(points[i]);
+    let near = |p: Vec3, q: Vec3| (p - q).length() <= eps;
+    let spans: Vec<(usize, usize)> = (1..points.len())
+        .filter(|&i| !points[i - 1][0].is_nan() && !points[i][0].is_nan())
+        .map(|i| (i - 1, i))
+        .collect();
+    // The span leaving the tip along the arrow, close to its axis: an
+    // outline edge leaves it a sixth of its length off to one side.
+    let (mut from, mut to, mut used) = spans.iter().enumerate().find_map(|(k, &(i, j))| {
+        let (from, to) = if near(at(i), tip) {
+            (i, j)
+        } else if near(at(j), tip) {
+            (j, i)
+        } else {
+            return None;
+        };
+        let run = at(to) - at(from);
+        let along = run.dot(dir);
+        let off = (run - dir * along).length();
+        let ok = run.length() > eps && along >= 0.95 * run.length() && off <= 0.12 * along;
+        ok.then_some((from, to, k))
+    })?;
+    let mut moved = Vec::new();
+    let mut before = (at(from) - tip).dot(dir);
+    for _ in 0..spans.len() {
+        let along = (at(to) - tip).dot(dir);
+        if along < before - len * 1e-6 {
+            return None;
+        }
+        if along >= len {
+            if moved.is_empty() {
+                return None; // one straight span: `trim_run_end` decides it
+            }
+            let (p, q) = (at(from), at(to));
+            let t = ((len - before) / (along - before)).clamp(0.0, 1.0);
+            let cut = p + (q - p) * t;
+            if (cut - base).length() > len * 0.35 {
+                return None;
+            }
+            moved.push(from);
+            return Some((moved, cut));
+        }
+        moved.push(from);
+        moved.push(to);
+        before = along;
+        let end = at(to);
+        let (k, next_from, next_to) = spans.iter().enumerate().find_map(|(k, &(i, j))| {
+            if k == used {
+                return None;
+            }
+            if near(at(i), end) && !moved.contains(&j) {
+                Some((k, i, j))
+            } else if near(at(j), end) && !moved.contains(&i) {
+                Some((k, j, i))
+            } else {
+                None
+            }
+        })?;
+        used = k;
+        from = next_from;
+        to = next_to;
+    }
+    None
 }
 
 thread_local! {
@@ -147,63 +230,6 @@ fn trim_run_end(points: &mut [[f32; 3]], at: usize, next: usize, bases: &[(Vec3,
         return true;
     }
     false
-}
-
-/// The same cut for a curved run (an angular dimension's arc, drawn as many
-/// short chords): when the run leaves an arrow's tip into the arrow's body,
-/// the points closer to the tip than the arrow's length all move to where
-/// the run first gets that far, so the arc starts at the arrow's base.
-fn trim_curved_run_end(
-    points: &mut [[f32; 3]],
-    start: usize,
-    end: usize,
-    from_start: bool,
-    bases: &[(Vec3, Vec3)],
-) {
-    let order: Vec<usize> = if from_start {
-        (start..=end).collect()
-    } else {
-        (start..=end).rev().collect()
-    };
-    let tip_at = Vec3::from(points[order[0]]);
-    for &(tip, base) in bases {
-        let body = base - tip;
-        let len = body.length();
-        if len <= 1e-9 || (tip_at - tip).length() > len * 1e-3 {
-            continue;
-        }
-        // Where the run first gets an arrow length away from the tip.
-        let Some(k) = order
-            .iter()
-            .position(|&j| (Vec3::from(points[j]) - tip).length() >= len)
-        else {
-            continue;
-        };
-        // A single span is a straight line (`trim_run_end` decides those):
-        // the arrowhead's own outline edges run from the tip to a base
-        // corner and must stay. A curve leaves the tip along the arrow.
-        if k < 2 {
-            continue;
-        }
-        let first = Vec3::from(points[order[1]]) - tip_at;
-        if first.length() <= 1e-9 || first.dot(body) < 0.95 * first.length() * len {
-            continue;
-        }
-        // It must head into the arrow: the point it leaves by is near the
-        // base, not off to one side of the arrow.
-        let a = Vec3::from(points[order[k - 1]]);
-        let b = Vec3::from(points[order[k]]);
-        let (da, db) = ((a - tip).length(), (b - tip).length());
-        let t = if db > da { ((len - da) / (db - da)).clamp(0.0, 1.0) } else { 0.0 };
-        let cut = a + (b - a) * t;
-        if (cut - base).length() > len * 0.35 {
-            continue;
-        }
-        for &j in &order[..k] {
-            points[j] = cut.to_array();
-        }
-        return;
-    }
 }
 
 pub fn add_segment(points: &mut Vec<[f32; 3]>, a: Vec3, b: Vec3) {
