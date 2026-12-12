@@ -151,6 +151,8 @@ pub struct AppPrefs {
     pub right_click_mode: RightClickMode,
     /// SHORTCUTMENUDURATION: time-sensitive hold threshold, ms.
     pub right_click_hold_ms: i32,
+    /// The right-click menu's submenus open beside it, not inside it.
+    pub context_submenus_beside: bool,
     // ── Quad cursor menu ───────────────────────────────────────────────────
     // The quad's own display options (docs/quad-menu.md §3.7), wired to
     // `Message::QuadOption` like every other row of this page.
@@ -1793,6 +1795,15 @@ pub fn view_window<'a>(
                     .desc(crate::t!(
                         "Shortcut menu: right-click always opens the menu. Time-sensitive: a quick click is Enter, holding longer opens the menu (SHORTCUTMENUDURATION)."
                     )),
+                    Setting::new(
+                        crate::t!("Open submenus to the side"),
+                        switch(prefs.context_submenus_beside).on_toggle(|on| {
+                            Message::Options(OptionsMsg::ContextSubmenusBesideChanged(on))
+                        }),
+                    )
+                    .desc(crate::t!(
+                        "On: a submenu of the right-click menu opens beside it, as in other menus. Off: it opens inside the menu, under its row."
+                    )),
                 ],
             ),
             // ── Quad cursor menu ─────────────────────────────────────────────
@@ -2724,6 +2735,9 @@ pub enum OptionsMsg {
     RightClickModeChanged(crate::ui::prefs::RightClickMode),
     /// Options → User Preferences: time-sensitive hold threshold, ms.
     RightClickHoldMsChanged(i32),
+    /// Options → User Preferences: the right-click menu's submenus open
+    /// beside it (true) or inside it, under their row (false).
+    ContextSubmenusBesideChanged(bool),
     /// Toggle TEXTEDIT ending after one object (TEXTEDITMODE).
     TextEditModeChanged(bool),
     /// Toggle continued dimensions inheriting the base style (DIMCONTINUEMODE).

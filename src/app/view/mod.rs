@@ -3729,6 +3729,7 @@ bg={bg_ms:.1}ms n={view_count}"
                             &menu,
                             highlighted,
                             placed,
+                            self.prefs.context_submenus_beside,
                         ));
                     }
                 }

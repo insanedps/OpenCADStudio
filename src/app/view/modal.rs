@@ -416,6 +416,7 @@ impl OpenCADStudio {
                             ucs_icon_at_origin: self.prefs.ucs_icon_at_origin,
                             right_click_mode: self.prefs.right_click_mode,
                             right_click_hold_ms: self.prefs.right_click_hold_ms,
+                            context_submenus_beside: self.prefs.context_submenus_beside,
                             // Quad display options (docs/quad-menu.md §3.7);
                             // wired in update/context_menu.rs.
                             quad_on: self.prefs.quad,

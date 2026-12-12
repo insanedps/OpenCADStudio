@@ -466,6 +466,10 @@ pub struct CommandLine {
     /// Since when the pointer rests on the overlay history: lines still
     /// showing then stay until it leaves, and fade from that moment.
     hover_since: Option<Instant>,
+    /// Lines up to this moment are hidden from the overlay at once (the
+    /// right-click menu opened: it must not be fitted above lines that
+    /// then fade away).
+    collapsed_at: Option<Instant>,
 }
 
 impl Default for CommandLine {
@@ -514,6 +518,7 @@ impl Default for CommandLine {
             font: iced::Font::DEFAULT,
             font_size: 11.0,
             hover_since: None,
+            collapsed_at: None,
         }
     }
 }
@@ -994,6 +999,9 @@ impl CommandLine {
     }
 
     fn entry_visible(&self, e: &HistoryEntry) -> bool {
+        if !e.pinned && self.collapsed_at.is_some_and(|at| e.created_at <= at) {
+            return false;
+        }
         let held = self.hover_since.is_some_and(|since| {
             since.saturating_duration_since(e.created_at).as_secs_f32() < self.fade_secs()
         });
@@ -1001,6 +1009,14 @@ impl CommandLine {
             || self.fade_ms == 0
             || held
             || e.created_at.elapsed().as_secs_f32() < self.fade_secs()
+    }
+
+    /// Hide the notification lines above the command line now instead of
+    /// letting them fade: the right-click menu opens against the command
+    /// line itself, so it is not left floating over an empty gap when they
+    /// go (#334). Pinned lines stay; new lines show as usual.
+    pub fn collapse_overlay_lines(&mut self) {
+        self.collapsed_at = Some(Instant::now());
     }
 
     /// The pointer entered or left the overlay history. Leaving restarts the
@@ -2918,6 +2934,22 @@ mod tests {
             .collect()
     }
 
+
+    /// The right-click menu collapses the notification lines at once (#334):
+    /// they no longer take room above the command line; later lines show.
+    #[test]
+    fn collapsing_hides_the_notification_lines_now() {
+        let mut cl = CommandLine::new();
+        cl.set_commandline_fade_ms(5000);
+        cl.push_info("first");
+        cl.push_info("second");
+        assert!(cl.overlay_lines_height() > 0.0, "the lines show");
+        cl.collapse_overlay_lines();
+        assert_eq!(cl.overlay_lines_height(), 0.0, "collapsed at once");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        cl.push_info("third");
+        assert_eq!(cl.overlay_lines_height(), 18.0, "a new line shows");
+    }
     #[test]
     fn a_warning_is_shown_without_counting_as_a_failed_command() {
         let mut line = CommandLine::new();
