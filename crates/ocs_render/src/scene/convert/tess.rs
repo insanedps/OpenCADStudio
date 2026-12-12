@@ -1480,6 +1480,9 @@ fn tessellate_entity_inner(
             )
             .wires;
             if !wires.is_empty() {
+                // The block's lines run to the arrow tips: cut them at the
+                // bases, as the rebuilt geometry does.
+                crate::scene::convert::dim_block_trim::trim_block_lines_at_arrow_bases(&mut wires);
                 let aabb = entity_aabb_in(document, e);
                 for wire in &mut wires {
                     if !wire.points.is_empty() || !wire.fill_tris.is_empty() {
