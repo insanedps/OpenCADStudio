@@ -43,6 +43,9 @@ pub struct ImageCommand {
     /// The file's own placement (GeoTIFF tags or a world file), offered as
     /// the default insertion.
     georef: Option<crate::io::georef::Georef>,
+    /// A pasted clipboard image: placed at this width (world units) by its
+    /// insertion point alone, with no width prompt.
+    paste_width: Option<f64>,
 }
 
 impl ImageCommand {
@@ -55,6 +58,23 @@ impl ImageCommand {
             pixel_height,
             origin: None,
             plane: WorkingPlane::default(),
+            paste_width: None,
+        }
+    }
+
+    /// PASTECLIP of a clipboard image (a screenshot saved as `file_path`):
+    /// asks only for the insertion point, with the image following the
+    /// cursor, and places it at the default size, one unit per 100 px.
+    pub fn pasted(file_path: String, pixel_width: u32, pixel_height: u32) -> Self {
+        Self {
+            source: ImageSource::File(file_path),
+            name: "PASTECLIP",
+            pixel_width,
+            pixel_height,
+            origin: None,
+            plane: WorkingPlane::default(),
+            georef: None,
+            paste_width: Some((pixel_width as f64 / 100.0).max(1.0)),
         }
     }
 
@@ -68,6 +88,7 @@ impl ImageCommand {
             origin: None,
             plane: WorkingPlane::default(),
             georef: None,
+            paste_width: None,
         }
     }
 
@@ -150,7 +171,10 @@ impl CadCommand for ImageCommand {
     }
 
     fn prompt(&self) -> String {
-        if self.origin.is_none() && self.georef.is_some() {
+        if self.paste_width.is_some() {
+            t!("PASTECLIP  Specify insertion point (%{name}):  ", name = self.source_name())
+                .into_owned()
+        } else if self.origin.is_none() && self.georef.is_some() {
             t!(
                 "IMAGE  Specify insertion point or [Georeferenced] <Georeferenced> (%{name}):  ",
                 name = self.source_name()
@@ -185,7 +209,10 @@ impl CadCommand for ImageCommand {
     }
 
     fn on_point(&mut self, pt: DVec3) -> CmdResult {
-        if let Some(origin) = self.origin {
+        if let Some(width) = self.paste_width {
+            let entity = self.make_entity(pt, pt + self.plane.x * width);
+            CmdResult::Edit(DocumentEdit::CommitAndExit(entity))
+        } else if let Some(origin) = self.origin {
             let entity = self.make_entity(origin, pt);
             CmdResult::Edit(DocumentEdit::CommitAndExit(entity))
         } else {
@@ -208,10 +235,15 @@ impl CadCommand for ImageCommand {
     }
 
     fn on_mouse_move(&mut self, pt: DVec3) -> Option<WireModel> {
-        let origin = self.origin?;
-        let origin_local = self.plane.to_local(origin);
-        let point_local = self.plane.to_local(pt);
-        let width = (point_local.x - origin_local.x).abs().max(0.001);
+        let (origin_local, width) = match self.paste_width {
+            // A paste previews the image's outline at the cursor.
+            Some(width) => (self.plane.to_local(pt), width),
+            None => {
+                let origin_local = self.plane.to_local(self.origin?);
+                let point_local = self.plane.to_local(pt);
+                (origin_local, (point_local.x - origin_local.x).abs().max(0.001))
+            }
+        };
         let height = width / self.aspect();
         let corners = [
             origin_local,
@@ -261,4 +293,26 @@ fn short_name(path: &str) -> &str {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(path)
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::*;
+
+    /// A pasted clipboard image asks for its insertion point and lands there
+    /// at the default size (one unit per 100 px), with no width prompt.
+    #[test]
+    fn pasted_image_is_placed_at_the_picked_point() {
+        let mut cmd = ImageCommand::pasted("shot.png".into(), 400, 200);
+        assert!(cmd.prompt().contains("insertion point"), "{}", cmd.prompt());
+        assert!(cmd.on_mouse_move(DVec3::new(1.0, 1.0, 0.0)).is_some(), "preview at the cursor");
+        let CmdResult::Edit(DocumentEdit::CommitAndExit(EntityType::RasterImage(img))) =
+            cmd.on_point(DVec3::new(10.0, 20.0, 0.0))
+        else {
+            panic!("first point must place the image");
+        };
+        assert_eq!((img.insertion_point.x, img.insertion_point.y), (10.0, 20.0));
+        assert!((img.width() - 4.0).abs() < 1e-9, "width {}", img.width());
+        assert!((img.height() - 2.0).abs() < 1e-9, "height {}", img.height());
+    }
 }
