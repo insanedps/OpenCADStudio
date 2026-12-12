@@ -363,6 +363,8 @@ options =
     .right-click-mode-shortcut-menu = Menu phím tắt
     .right-click-mode-time-sensitive = Thời gian phản hồi (nhấp nhanh = Enter)
     .right-click-mode-enter-first = Enter trước, nhấp lần hai = menu
+    .context-submenus-beside = Mở menu con sang bên cạnh
+    .context-submenus-beside-help = Bật: menu con của menu chuột phải mở bên cạnh nó, như các menu khác. Tắt: mở bên trong menu, dưới hàng của nó.
     .caption = OPTIONS
     .unapplied = Unapplied changes
     .restore-ask = Every setting goes back to its default. Your recent files stay. Nothing is saved until you press Apply or OK.

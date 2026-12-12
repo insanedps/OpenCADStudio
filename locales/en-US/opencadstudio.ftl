@@ -367,6 +367,8 @@ options =
     .right-click-mode-shortcut-menu = Shortcut menu
     .right-click-mode-time-sensitive = Time-sensitive (quick click = Enter)
     .right-click-mode-enter-first = Enter first, second click = menu
+    .context-submenus-beside = Open submenus to the side
+    .context-submenus-beside-help = On: a submenu of the right-click menu opens beside it, as in other menus. Off: it opens inside the menu, under its row.
 
 command-line =
     .ready = Open CAD Studio ready.

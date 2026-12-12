@@ -363,6 +363,8 @@ options =
     .right-click-mode-shortcut-menu = Μενού συντόμευσης
     .right-click-mode-time-sensitive = Χρονοευαίσθητο (γρήγορο κλικ = Enter)
     .right-click-mode-enter-first = Πρώτα Enter, δεύτερο κλικ = μενού
+    .context-submenus-beside = Άνοιγμα υπομενού στο πλάι
+    .context-submenus-beside-help = Ενεργό: ένα υπομενού του μενού δεξιού κλικ ανοίγει δίπλα του, όπως σε άλλα μενού. Ανενεργό: ανοίγει μέσα στο μενού, κάτω από τη γραμμή του.
     .caption = OPTIONS
     .unapplied = Unapplied changes
     .restore-ask = Every setting goes back to its default. Your recent files stay. Nothing is saved until you press Apply or OK.

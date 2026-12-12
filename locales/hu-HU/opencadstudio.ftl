@@ -357,6 +357,8 @@ options =
     .right-click-mode-shortcut-menu = Helyi menü
     .right-click-mode-time-sensitive = Időérzékeny (rövid kattintás = Enter)
     .right-click-mode-enter-first = Előbb Enter, második kattintás = menü
+    .context-submenus-beside = Almenük megnyitása oldalra
+    .context-submenus-beside-help = Be: a helyi menü almenüje mellette nyílik meg, mint más menükben. Ki: a menün belül, a sora alatt nyílik meg.
     .caption = OPTIONS
     .unapplied = Unapplied changes
     .restore-ask = Every setting goes back to its default. Your recent files stay. Nothing is saved until you press Apply or OK.

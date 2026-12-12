@@ -363,6 +363,8 @@ options =
     .right-click-mode-shortcut-menu = Snelmenu
     .right-click-mode-time-sensitive = Tijdgevoelig (korte klik = Enter)
     .right-click-mode-enter-first = Eerst Enter, tweede klik = menu
+    .context-submenus-beside = Submenu's opzij openen
+    .context-submenus-beside-help = Aan: een submenu van het contextmenu opent ernaast, zoals in andere menu's. Uit: het opent in het menu, onder zijn regel.
     .caption = OPTIONS
     .unapplied = Unapplied changes
     .restore-ask = Every setting goes back to its default. Your recent files stay. Nothing is saved until you press Apply or OK.

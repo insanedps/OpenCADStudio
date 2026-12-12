@@ -363,6 +363,8 @@ options =
     .right-click-mode-shortcut-menu = قائمة الاختصارات
     .right-click-mode-time-sensitive = حساس للوقت (نقرة سريعة = Enter)
     .right-click-mode-enter-first = Enter أولًا، النقرة الثانية = القائمة
+    .context-submenus-beside = فتح القوائم الفرعية إلى الجانب
+    .context-submenus-beside-help = تشغيل: تُفتح القائمة الفرعية لقائمة النقر بزر الماوس الأيمن بجانبها، كما في القوائم الأخرى. إيقاف: تُفتح داخل القائمة، أسفل صفها.
     .caption = OPTIONS
     .unapplied = Unapplied changes
     .restore-ask = Every setting goes back to its default. Your recent files stay. Nothing is saved until you press Apply or OK.

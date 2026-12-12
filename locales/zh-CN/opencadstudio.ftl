@@ -357,6 +357,8 @@ options =
     .right-click-mode-shortcut-menu = 快捷菜单
     .right-click-mode-time-sensitive = 时间敏感（快速单击 = Enter）
     .right-click-mode-enter-first = 先 Enter，第二次单击 = 菜单
+    .context-submenus-beside = 在侧边打开子菜单
+    .context-submenus-beside-help = 开：右键菜单的子菜单在其旁边打开，与其他菜单一样。关：在菜单内部、其所在行的下方打开。
     .caption = OPTIONS
     .unapplied = Unapplied changes
     .restore-ask = Every setting goes back to its default. Your recent files stay. Nothing is saved until you press Apply or OK.

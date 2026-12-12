@@ -363,6 +363,8 @@ options =
     .right-click-mode-shortcut-menu = Pikavalikko
     .right-click-mode-time-sensitive = Aikaherkkä (nopea napsautus = Enter)
     .right-click-mode-enter-first = Ensin Enter, toinen napsautus = valikko
+    .context-submenus-beside = Avaa alivalikot sivulle
+    .context-submenus-beside-help = Päällä: pikavalikon alivalikko avautuu sen viereen kuten muissa valikoissa. Pois: se avautuu valikon sisään rivinsä alle.
     .caption = OPTIONS
     .unapplied = Unapplied changes
     .restore-ask = Every setting goes back to its default. Your recent files stay. Nothing is saved until you press Apply or OK.

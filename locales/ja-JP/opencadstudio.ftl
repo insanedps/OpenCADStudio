@@ -363,6 +363,8 @@ options =
     .right-click-mode-shortcut-menu = ショートカットメニュー
     .right-click-mode-time-sensitive = 時間依存 (短いクリック = Enter)
     .right-click-mode-enter-first = 1 回目は Enter、2 回目でメニュー
+    .context-submenus-beside = サブメニューを横に開く
+    .context-submenus-beside-help = オン: 右クリック メニューのサブメニューを他のメニューと同様に横に開きます。オフ: メニュー内の行の下に開きます。
     .caption = OPTIONS
     .unapplied = Unapplied changes
     .restore-ask = Every setting goes back to its default. Your recent files stay. Nothing is saved until you press Apply or OK.

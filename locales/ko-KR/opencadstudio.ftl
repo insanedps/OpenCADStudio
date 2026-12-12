@@ -363,6 +363,8 @@ options =
     .right-click-mode-shortcut-menu = 바로 가기 메뉴
     .right-click-mode-time-sensitive = 시간 민감 (짧은 클릭 = Enter)
     .right-click-mode-enter-first = 먼저 Enter, 두 번째 클릭 = 메뉴
+    .context-submenus-beside = 하위 메뉴를 옆으로 열기
+    .context-submenus-beside-help = 켜기: 오른쪽 클릭 메뉴의 하위 메뉴가 다른 메뉴처럼 옆에 열립니다. 끄기: 메뉴 안에서 해당 행 아래에 열립니다.
     .caption = OPTIONS
     .unapplied = Unapplied changes
     .restore-ask = Every setting goes back to its default. Your recent files stay. Nothing is saved until you press Apply or OK.

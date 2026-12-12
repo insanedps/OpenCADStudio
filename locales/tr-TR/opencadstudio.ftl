@@ -363,6 +363,8 @@ options =
     .right-click-mode-shortcut-menu = Kısayol menüsü
     .right-click-mode-time-sensitive = Zamana duyarlı (kısa tık = Enter)
     .right-click-mode-enter-first = Önce Enter, ikinci tık = menü
+    .context-submenus-beside = Alt menüleri yana aç
+    .context-submenus-beside-help = Açık: sağ tık menüsünün alt menüsü, diğer menülerde olduğu gibi yanında açılır. Kapalı: menünün içinde, kendi satırının altında açılır.
     .caption = OPTIONS
     .unapplied = Unapplied changes
     .restore-ask = Every setting goes back to its default. Your recent files stay. Nothing is saved until you press Apply or OK.

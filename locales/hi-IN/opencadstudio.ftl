@@ -363,6 +363,8 @@ options =
     .right-click-mode-shortcut-menu = शॉर्टकट मेनू
     .right-click-mode-time-sensitive = समय-संवेदी (त्वरित क्लिक = Enter)
     .right-click-mode-enter-first = पहले Enter, दूसरा क्लिक = मेनू
+    .context-submenus-beside = उप-मेनू बगल में खोलें
+    .context-submenus-beside-help = चालू: राइट-क्लिक मेनू का उप-मेनू उसके बगल में खुलता है, जैसे अन्य मेनू में। बंद: यह मेनू के भीतर, अपनी पंक्ति के नीचे खुलता है।
     .caption = OPTIONS
     .unapplied = Unapplied changes
     .restore-ask = Every setting goes back to its default. Your recent files stay. Nothing is saved until you press Apply or OK.

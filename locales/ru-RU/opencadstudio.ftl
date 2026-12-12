@@ -363,6 +363,8 @@ options =
     .right-click-mode-shortcut-menu = Контекстное меню
     .right-click-mode-time-sensitive = С учётом времени (короткий щелчок = Enter)
     .right-click-mode-enter-first = Сначала Enter, второй щелчок = меню
+    .context-submenus-beside = Открывать подменю сбоку
+    .context-submenus-beside-help = Вкл.: подменю контекстного меню открывается рядом с ним, как в других меню. Выкл.: открывается внутри меню, под своей строкой.
     .caption = OPTIONS
     .unapplied = Unapplied changes
     .restore-ask = Every setting goes back to its default. Your recent files stay. Nothing is saved until you press Apply or OK.

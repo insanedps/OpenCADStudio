@@ -363,6 +363,8 @@ options =
     .right-click-mode-shortcut-menu = 快捷功能表
     .right-click-mode-time-sensitive = 時間敏感（快速按一下 = Enter）
     .right-click-mode-enter-first = 先 Enter，第二次按一下 = 功能表
+    .context-submenus-beside = 在側邊開啟子選單
+    .context-submenus-beside-help = 開：右鍵選單的子選單在其旁邊開啟，與其他選單相同。關：在選單內部、其所在列的下方開啟。
     .caption = 選項
     .unapplied = 尚未套用的變更
     .restore-ask = 所有設定都會恢復為預設值。您的最近檔案會保留。在您按下「套用」或「確定」之前不會儲存任何變更。

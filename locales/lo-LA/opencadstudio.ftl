@@ -363,6 +363,8 @@ options =
     .right-click-mode-shortcut-menu = ເມນູລັດ
     .right-click-mode-time-sensitive = ຂຶ້ນກັບເວລາ (ຄລິກໄວ = Enter)
     .right-click-mode-enter-first = Enter ກ່ອນ, ຄລິກຄັ້ງທີສອງ = ເມນູ
+    .context-submenus-beside = ເປີດເມນູຍ່ອຍໄປທາງຂ້າງ
+    .context-submenus-beside-help = ເປີດ: ເມນູຍ່ອຍຂອງເມນູຄລິກຂວາຈະເປີດຢູ່ຂ້າງມັນ ຄືກັບເມນູອື່ນ. ປິດ: ມັນເປີດພາຍໃນເມນູ, ຢູ່ລຸ່ມແຖວຂອງມັນ.
     .caption = OPTIONS
     .unapplied = Unapplied changes
     .restore-ask = Every setting goes back to its default. Your recent files stay. Nothing is saved until you press Apply or OK.

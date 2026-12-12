@@ -363,6 +363,8 @@ options =
     .right-click-mode-shortcut-menu = Kontekst menyu
     .right-click-mode-time-sensitive = Vaqtga sezgir (tez bosiş = Enter)
     .right-click-mode-enter-first = Birinçi bosiş — Enter, ikkinçisi = menyu
+    .context-submenus-beside = Ichki menyularni yon tomonga ochish
+    .context-submenus-beside-help = Yoqilgan: oʻng tugma menyusining ichki menyusi boshqa menyulardagi kabi uning yonida ochiladi. Oʻchirilgan: menyu ichida, oʻz qatori ostida ochiladi.
     .caption = OPTIONS
     .unapplied = Unapplied changes
     .restore-ask = Every setting goes back to its default. Your recent files stay. Nothing is saved until you press Apply or OK.

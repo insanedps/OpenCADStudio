@@ -365,6 +365,8 @@ options =
     .right-click-mode-shortcut-menu = Kontextová nabídka
     .right-click-mode-time-sensitive = Časově citlivé (krátké kliknutí = Enter)
     .right-click-mode-enter-first = Nejprve Enter, druhé kliknutí = nabídka
+    .context-submenus-beside = Otevírat podnabídky do strany
+    .context-submenus-beside-help = Zapnuto: podnabídka místní nabídky se otevře vedle ní, jako v jiných nabídkách. Vypnuto: otevře se uvnitř nabídky pod svým řádkem.
     .caption = OPTIONS
     .unapplied = Unapplied changes
     .restore-ask = Every setting goes back to its default. Your recent files stay. Nothing is saved until you press Apply or OK.

@@ -8379,6 +8379,8 @@ pub(super) fn message_attribute(source: &str) -> Option<(&'static str, &'static 
         "Shortcut menu" => Some(("options", "right-click-mode-shortcut-menu")),
         "Time-sensitive (quick click = Enter)" => Some(("options", "right-click-mode-time-sensitive")),
         "Enter first, second click = menu" => Some(("options", "right-click-mode-enter-first")),
+        "Open submenus to the side" => Some(("options", "context-submenus-beside")),
+        "On: a submenu of the right-click menu opens beside it, as in other menus. Off: it opens inside the menu, under its row." => Some(("options", "context-submenus-beside-help")),
         "ARC  Specify start point of arc:" => Some(("draw", "arc-specify-start-point-of-arc")),
         "ARC  Specify second point of arc:" => Some(("draw", "arc-specify-second-point-of-arc")),
         "ARC  Specify end point of arc:" => Some(("draw", "arc-specify-end-point-of-arc")),

@@ -363,6 +363,8 @@ options =
     .right-click-mode-shortcut-menu = Menu contextuel
     .right-click-mode-time-sensitive = Sensible au temps (clic bref = Entrée)
     .right-click-mode-enter-first = Entrée d'abord, second clic = menu
+    .context-submenus-beside = Ouvrir les sous-menus sur le côté
+    .context-submenus-beside-help = Activé : un sous-menu du menu contextuel s'ouvre à côté, comme dans les autres menus. Désactivé : il s'ouvre dans le menu, sous sa ligne.
     .caption = OPTIONS
     .unapplied = Unapplied changes
     .restore-ask = Every setting goes back to its default. Your recent files stay. Nothing is saved until you press Apply or OK.
