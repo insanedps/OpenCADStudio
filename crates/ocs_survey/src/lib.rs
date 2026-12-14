@@ -9,12 +9,15 @@
 //! ([`jobxml::read`]); stage 2 its raw observations and their reduction
 //! ([`observations`], [`reduce`]); stage 3 the least squares adjustment of
 //! a network of them and its report ([`adjust`]). Trimble feature
-//! libraries are read by [`fxl`] (#4698).
+//! libraries are read by [`fxl`] (#4698). Conformance reports of as-built
+//! shots against the design are [`conform`] (#4776).
 
 pub mod adjust;
+pub mod conform;
 pub mod fxl;
 pub mod geodesy;
 pub mod jobxml;
+pub mod mc_export;
 pub mod model;
 pub mod observations;
 pub mod reduce;

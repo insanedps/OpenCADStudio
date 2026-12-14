@@ -650,6 +650,15 @@ pub(crate) fn window_event_with_context(
                     }
                     arrow
                 }
+                // Tab and Shift+Tab step through a dialog's text fields; a
+                // text editor that takes Tab keeps it.
+                keyboard::Key::Named(keyboard::key::Named::Tab) if status == Status::Ignored => {
+                    if modifiers.shift() {
+                        "SHIFT+TAB"
+                    } else {
+                        "TAB"
+                    }
+                }
                 // A pallet's list in a window of its own (the External
                 // References list detaches on Delete); a text field keeps it.
                 keyboard::Key::Named(keyboard::key::Named::Delete) if status == Status::Ignored => {
@@ -1504,17 +1513,20 @@ bg={bg_ms:.1}ms n={view_count}"
                         Some(edit) => {
                             // Every grip stays where it was when the drag
                             // started; the dragged one marks its start point.
-                            let list = match &tab.drag_start_grips {
-                                Some(((handle, id, start), list, owners))
-                                    if (*handle, *id, *start)
-                                        == (edit.handle, edit.grip_id, edit.origin_world)
-                                        && list.len() == tab.selected_grips.len()
-                                        && owners == &tab.selected_grip_handles =>
-                                {
-                                    list.clone()
-                                }
-                                _ => tab.selected_grips.clone(),
-                            };
+                            // Borrow the grip list instead of deep-cloning
+                            // it (up to MAX_SELECTED_GRIPS GripDefs) per frame.
+                            let list: &[crate::scene::model::object::GripDef] =
+                                match &tab.drag_start_grips {
+                                    Some(((handle, id, start), grips, owners))
+                                        if (*handle, *id, *start)
+                                            == (edit.handle, edit.grip_id, edit.origin_world)
+                                            && grips.len() == tab.selected_grips.len()
+                                            && owners == &tab.selected_grip_handles =>
+                                    {
+                                        grips.as_slice()
+                                    }
+                                    _ => &tab.selected_grips,
+                                };
                             // A circle's quadrant stretches from its centre.
                             let base = match tab.scene.session.document.get_entity(edit.handle) {
                                 Some(document::EntityType::Circle(circle)) => {
@@ -1530,17 +1542,21 @@ bg={bg_ms:.1}ms n={view_count}"
                             if let [(_, from, ..), (_, to, ..)] = ends.as_slice() {
                                 grip_rubber = Some((*from, *to));
                             }
-                            project(&list)
+                            project(list)
                         }
                         None => project(&tab.selected_grips),
                     };
-                    owned_grips = screen_grips
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(index, (_, screen, _, shape, _))| {
-                            Some((*tab.selected_grip_handles.get(index)?, *screen, *shape))
-                        })
-                        .collect();
+                    // Pre-size: collect() from capacity 0 reallocates by
+                    // doubling on every frame grips are shown.
+                    owned_grips = Vec::with_capacity(screen_grips.len());
+                    owned_grips.extend(
+                        screen_grips
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(index, (_, screen, _, shape, _))| {
+                                Some((*tab.selected_grip_handles.get(index)?, *screen, *shape))
+                            }),
+                    );
                     // GROUPDISPLAYMODE 2: each group box's four corners on screen.
                     let mut boxes: Vec<Vec<iced::Point>> = tab
                         .group_boxes
@@ -1620,22 +1636,37 @@ bg={bg_ms:.1}ms n={view_count}"
                     }
                     // Zoomed out, a short segment's midpoint grip would cover
                     // its end grips: it is left out, as the pick leaves it.
-                    let crowded = crate::scene::pick::grip::crowded_segment_mids(
-                        &screen_grips
-                            .iter()
-                            .map(|(_, screen, mid, shape, _)| {
-                                (
-                                    (screen.x.is_finite() && screen.y.is_finite()).then_some(*screen),
-                                    crate::scene::pick::grip::is_segment_mid(*shape, *mid),
-                                )
-                            })
-                            .collect::<Vec<_>>(),
-                    );
-                    let mut markers: Vec<crate::ui::overlay::GripMarker> = screen_grips
-                        .into_iter()
+                    // With no segment-mid grips at all the grid pass is
+                    // provably all-false, so skip building it (and the
+                    // collected pairs) entirely.
+                    let crowded = if screen_grips
+                        .iter()
+                        .any(|(_, _, mid, shape, _)| {
+                            crate::scene::pick::grip::is_segment_mid(*shape, *mid)
+                        }) {
+                        crate::scene::pick::grip::crowded_segment_mids(
+                            &screen_grips
+                                .iter()
+                                .map(|(_, screen, mid, shape, _)| {
+                                    (
+                                        (screen.x.is_finite() && screen.y.is_finite())
+                                            .then_some(*screen),
+                                        crate::scene::pick::grip::is_segment_mid(*shape, *mid),
+                                    )
+                                })
+                                .collect::<Vec<_>>(),
+                        )
+                    } else {
+                        Vec::new()
+                    };
+                    let mut markers: Vec<crate::ui::overlay::GripMarker> =
+                        Vec::with_capacity(screen_grips.len());
+                    markers.extend(
+                        screen_grips
+                            .into_iter()
                         .enumerate()
                         .filter(|(index, (_, screen, _, _, _))| {
-                            !crowded[*index]
+                            !crowded.get(*index).copied().unwrap_or(false)
                                 && screen.x.is_finite()
                                 && screen.y.is_finite()
                                 && screen.x >= -bounds.width
@@ -1674,8 +1705,8 @@ bg={bg_ms:.1}ms n={view_count}"
                                     || grip_id == crate::app::visibility::VIS_GRIP_ID,
                                 is_filled: grip_id == crate::scene::GROUP_GRIP_ID,
                             }
-                        })
-                        .collect();
+                        }),
+                    );
                     // End and vertex grips draw over midpoint grips.
                     markers.sort_by_key(|m| m.shape != crate::scene::model::object::GripShape::Rectangle);
                     (markers, boxes)
@@ -1716,9 +1747,28 @@ bg={bg_ms:.1}ms n={view_count}"
             // The frame of every selected CV spline and spline-fit 2D or 3D
             // polyline: its frame-vertex grips joined in order.
             let mut framed: Vec<document::Handle> = Vec::new();
+            let mut framed_seen: rustc_hash::FxHashSet<document::Handle> =
+                rustc_hash::FxHashSet::default();
             for (owner, _, _) in &owned_grips {
-                if !framed.contains(owner) {
+                if framed_seen.insert(*owner) {
                     framed.push(*owner);
+                }
+            }
+            // With many framed owners, group grip points by (owner, shape)
+            // in one pass instead of rescanning every grip per owner below
+            // (the single-spline case keeps the direct scan).
+            let mut points_by_owner: rustc_hash::FxHashMap<
+                document::Handle,
+                (Vec<iced::Point>, Vec<iced::Point>),
+            > = rustc_hash::FxHashMap::default();
+            if framed.len() > 2 {
+                for (owner, pos, shape) in &owned_grips {
+                    let entry = points_by_owner.entry(*owner).or_default();
+                    match shape {
+                        crate::scene::model::object::GripShape::Circle => entry.0.push(*pos),
+                        crate::scene::model::object::GripShape::Square => entry.1.push(*pos),
+                        _ => {}
+                    }
                 }
             }
             let control_polygons: Vec<(Vec<iced::Point>, bool, bool)> = framed
@@ -1755,11 +1805,23 @@ bg={bg_ms:.1}ms n={view_count}"
                         }
                         _ => return None,
                     };
-                    let points: Vec<_> = owned_grips
-                        .iter()
-                        .filter(|(owner, _, shape)| *owner == handle && *shape == grip_shape)
-                        .map(|(_, pos, _)| *pos)
-                        .collect();
+                    let points: Vec<_> =
+                        if let Some((circles, squares)) = points_by_owner.get_mut(&handle) {
+                            match grip_shape {
+                                crate::scene::model::object::GripShape::Circle => {
+                                    std::mem::take(circles)
+                                }
+                                _ => std::mem::take(squares),
+                            }
+                        } else {
+                            owned_grips
+                                .iter()
+                                .filter(|(owner, _, shape)| {
+                                    *owner == handle && *shape == grip_shape
+                                })
+                                .map(|(_, pos, _)| *pos)
+                                .collect()
+                        };
                     (points.len() >= 2).then_some((points, closed, dotted))
                 })
                 .collect();
@@ -3190,7 +3252,7 @@ bg={bg_ms:.1}ms n={view_count}"
                         .iter()
                         .map(|layer| layer.name.clone())
                         .collect();
-                    layers.sort_by_key(|name| name.to_lowercase());
+                    layers.sort_by_cached_key(|name| name.to_lowercase());
                     // It fits between its top and the command line.
                     let top = 40.0;
                     let max_height = tab.scene.selection.borrow().view.vp_size.1
@@ -4554,6 +4616,11 @@ bg={bg_ms:.1}ms n={view_count}"
                     crate::ui::modal::ModalOptions::NOTICE
                 } else {
                     crate::ui::modal::ModalOptions::STANDARD
+                };
+                // The id scopes Tab to this dialog (see `dialog_focus_step`).
+                let content = match self.active_modal {
+                    Some(kind) => crate::app::tool_windows::focus_scope(kind, content),
+                    None => content,
                 };
                 crate::ui::modal::modal(
                     modal_underlay,

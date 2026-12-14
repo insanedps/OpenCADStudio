@@ -1208,8 +1208,9 @@ fn start_join(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<T
     use crate::modules::draw::modify::join::JoinCommand;
     // Pickfirst: with objects already selected, join them right
     // away instead of asking for a selection again.
-    let selected: Vec<document::Handle> =
-        app.tabs[i].scene.session.selection_set.selected.iter().copied().collect();
+    // In pick order: the first object picked gives the result its layer and
+    // other properties (#4862).
+    let selected: Vec<document::Handle> = app.tabs[i].scene.selected_handles_in_order();
     if selected.len() >= 2 {
         let task =
             app.apply_cmd_result(crate::command::CmdResult::Edit(DocumentEdit::JoinEntities(selected)));
@@ -1974,8 +1975,14 @@ inventory::submit!(crate::app::commands::AppCommandStart::new(
 ));
 
 /// ── MASSPROP — area, perimeter, centroid of selected entities ────
+///
+/// The values are in the current UCS, as the Reference Application measures
+/// them, and in the drawing's units with every place LUPREC asks for, as LIST
+/// writes them.
 fn start_massprop(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
+    use crate::entities::prompt_values::{area, decimal, length};
     let selected = app.tabs[i].scene.selected_entities();
+    let plane = app.tabs[i].ucs_xform().working_plane();
     if selected.is_empty() {
         // Without a selection, ask for the objects first.
         use crate::modules::draw::select::SelectObjectsCommand;
@@ -1997,10 +2004,12 @@ fn start_massprop(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Opti
                     _ => None,
                 };
                 if let Some(acis) = acis {
-                    let properties =
-                        crate::scene::convert::solid3d_tess::acis_record(acis)
-                            .and_then(|body| ocs_solid::model::mass_properties(&body).ok())
-                            .map(|estimate| crate::scene::model::mass::MassProperties::from_estimate(&estimate));
+                    let properties = crate::scene::convert::solid3d_tess::acis_record(acis)
+                        .and_then(|body| ocs_solid::model::mass_properties(&body).ok())
+                        .map(|estimate| {
+                            crate::scene::model::mass::MassProperties::from_estimate(&estimate)
+                                .in_frame(plane)
+                        });
                     let Some(p) = properties else {
                         app.command_line.push_error(
                             crate::tf!(
@@ -2011,16 +2020,18 @@ fn start_massprop(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Opti
                         );
                         continue;
                     };
-                    let [x, y, z] = p.centroid;
-                    let [ix, iy, iz] = p.moment_of_inertia;
-                    let [pxy, pyz, pzx] = p.product_of_inertia;
-                    let [rx, ry, rz] = p.radii_of_gyration;
-                    let [i1, i2, i3] = p.principal_moments;
+                    // Volume and moments are not lengths: they keep the
+                    // decimal form at LUPREC in every LUNITS mode.
+                    let [x, y, z] = p.centroid.map(length);
+                    let [ix, iy, iz] = p.moment_of_inertia.map(decimal);
+                    let [pxy, pyz, pzx] = p.product_of_inertia.map(decimal);
+                    let [rx, ry, rz] = p.radii_of_gyration.map(length);
+                    let [i1, i2, i3] = p.principal_moments.map(decimal);
                     app.command_line.push_output(
                         crate::tf!(
-                            "{}  Volume={:.4}  Centroid=({:.4},{:.4},{:.4})",
+                            "{}  Volume={}  Centroid=({},{},{})",
                             crate::entities::names::dxf_name(entity),
-                            p.volume,
+                            decimal(p.volume),
                             x,
                             y,
                             z,
@@ -2028,55 +2039,52 @@ fn start_massprop(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Opti
                         .as_ref(),
                     );
                     app.command_line.push_output(
-                        crate::tf!(
-                            "Moments of inertia  X={:.4}  Y={:.4}  Z={:.4}",
-                            ix,
-                            iy,
-                            iz,
-                        )
-                        .as_ref(),
+                        crate::tf!("Moments of inertia  X={}  Y={}  Z={}", ix, iy, iz,).as_ref(),
+                    );
+                    app.command_line.push_output(
+                        crate::tf!("Products of inertia  XY={}  YZ={}  ZX={}", pxy, pyz, pzx,)
+                            .as_ref(),
+                    );
+                    app.command_line.push_output(
+                        crate::tf!("Radii of gyration  X={}  Y={}  Z={}", rx, ry, rz,).as_ref(),
                     );
                     app.command_line.push_output(
                         crate::tf!(
-                            "Products of inertia  XY={:.4}  YZ={:.4}  ZX={:.4}",
-                            pxy,
-                            pyz,
-                            pzx,
+                            "Principal moments about centroid  I={}  J={}  K={}",
+                            i1,
+                            i2,
+                            i3,
                         )
-                        .as_ref(),
-                    );
-                    app.command_line.push_output(
-                        crate::tf!(
-                            "Radii of gyration  X={:.4}  Y={:.4}  Z={:.4}",
-                            rx,
-                            ry,
-                            rz,
-                        )
-                        .as_ref(),
-                    );
-                    app.command_line.push_output(
-                        crate::tf!(
-                        "Principal moments about centroid  I={:.4}  J={:.4}  K={:.4}",
-                        i1,
-                        i2,
-                        i3,
-                    )
                         .as_ref(),
                     );
                     continue;
                 }
                 if let Some(props) = entity.mass_props() {
-                    app.command_line.push_output(
+                    let world = DVec3::new(props.cx, props.cy, props.cz);
+                    let centroid = plane.to_local(world);
+                    // An object in the UCS XY plane has a 2D centroid; any
+                    // other a 3D one, as the Reference Application gives a region's.
+                    let text = if lies_in_xy_plane(entity, plane, world) {
                         crate::tf!(
-                            "{}  Area={:.4}  Perimeter={:.4}  Centroid=({:.4},{:.4})",
+                            "{}  Area={}  Perimeter={}  Centroid=({},{})",
                             crate::entities::names::dxf_name(entity),
-                            props.area,
-                            props.perimeter,
-                            props.cx,
-                            props.cy,
+                            area(props.area),
+                            length(props.perimeter),
+                            length(centroid.x),
+                            length(centroid.y),
                         )
-                        .as_ref(),
-                    );
+                    } else {
+                        crate::tf!(
+                            "{}  Area={}  Perimeter={}  Centroid=({},{},{})",
+                            crate::entities::names::dxf_name(entity),
+                            area(props.area),
+                            length(props.perimeter),
+                            length(centroid.x),
+                            length(centroid.y),
+                            length(centroid.z),
+                        )
+                    };
+                    app.command_line.push_output(text.as_ref());
                 }
             }
         }
@@ -2099,6 +2107,28 @@ inventory::submit!(crate::app::commands::AppCommandStart::new(
     &["MASSPROP"],
     start_massprop
 ));
+
+/// Whether a curve or region lies in the XY plane of `plane` (the current
+/// UCS): its plane is parallel to it and its `centroid` at Z 0. A line lies in
+/// it when both ends do. An object with no plane to read uses its centroid.
+fn lies_in_xy_plane(entity: &document::EntityType, plane: WorkingPlane, centroid: DVec3) -> bool {
+    const TOLERANCE: f64 = 1e-9;
+    // The tolerance grows with the distance from the world origin, so rounding
+    // in survey coordinates does not lift an object out of the plane.
+    let at_zero =
+        |world: DVec3| plane.to_local(world).z.abs() <= TOLERANCE * (1.0 + world.length());
+    if let document::EntityType::Line(line) = entity {
+        return at_zero(world_point(line.start)) && at_zero(world_point(line.end));
+    }
+    // A parallel plane puts every point at the centroid's Z.
+    let parallel = match crate::entities::profile::profile_geometry(entity) {
+        Some((profile, _, _)) => profile
+            .normal()
+            .is_some_and(|normal| DVec3::from_array(normal).cross(plane.z).length() <= TOLERANCE),
+        None => true,
+    };
+    parallel && at_zero(centroid)
+}
 
 fn start_dataextraction_2(app: &mut OpenCADStudio, command_text: &str, _i: usize) -> Option<Task<Message>> {
     app.open_data_extraction();

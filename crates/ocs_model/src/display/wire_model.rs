@@ -521,7 +521,40 @@ impl SearchableTextRun {
 ///   braces are dropped; `\M+…` paragraph controls are stripped.
 /// - DXF `%%d`/`%%p`/`%%c` decode to `°`/`±`/`Ø`; `%%` + 3 digits → the char.
 /// - Literal `\\` → `\`, `\~` → non-breaking space.
+/// Whether the two cleaning passes below would return `raw` byte-for-byte:
+/// pass 1 changes only backslash escapes, `%%` codes and braces; pass 2
+/// only rewrites whitespace runs (leading/trailing dropped, runs collapsed
+/// to one `' '`). Plain labels — the common case — skip both allocations.
+fn searchable_text_is_plain(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            // A trailing lone backslash is copied verbatim by pass 1.
+            b'\\' if i + 1 < bytes.len() => return false,
+            b'{' | b'}' => return false,
+            b'%' if i + 2 < bytes.len() && bytes[i + 1] == b'%' => return false,
+            _ => {}
+        }
+    }
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            if prev_space || ch != ' ' {
+                return false;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+    }
+    // A trailing space would be popped by pass 2 (leading already excluded).
+    !prev_space || raw.is_empty()
+}
+
 pub fn clean_searchable_text(raw: &str) -> String {
+    if searchable_text_is_plain(raw) {
+        return raw.to_string();
+    }
     let mut out = String::with_capacity(raw.len());
     let bytes = raw.as_bytes();
     let mut i = 0;
@@ -856,7 +889,8 @@ pub struct WireGeom {
     /// Pre-baked snap candidates (Center, Node, Quadrant, Insertion).
     pub snap_pts: Vec<(glam::DVec3, SnapHint)>,
     /// Per-segment tangent geometry for Tangent snap.
-    /// Line/Arc entities: 1 entry.  LwPolyline: 1 entry per segment.
+    /// Arc entities have one entry. Straight resident wires can use their two
+    /// points via `WireModel::tangent_from_points`.
     pub tangent_geoms: Vec<TangentGeom>,
     /// True polyline vertices used for Endpoint/Midpoint snap.
     /// Non-empty only for entities with distinct vertex positions (Line, LwPolyline).
@@ -912,6 +946,7 @@ pub struct WireExtras {
     /// tess memo, cloned on hit, and transformed by the block-expand loop
     /// exactly like `points` — no separate collector pass. The renderer
     /// gathers these across all wires into the text vertex buffer.
+    /// Four original corners per SDF glyph in BL, BR, TR, TL order.
     pub text_verts: Vec<crate::display::text_vertex::TextVertex>,
     /// The ranges of `text_verts` drawn for `\C256;` (ByLayer) runs, in the
     /// entity layer's colour. On layer 0 inside a block they take the colour
@@ -1024,6 +1059,22 @@ impl WireName {
             // Built only from a whole `str` of at most `WIRE_NAME_INLINE` bytes.
             Self::Inline(len, bytes) => std::str::from_utf8(&bytes[..usize::from(*len)]).unwrap_or_default(),
             Self::Shared(text) => text,
+        }
+    }
+
+    /// `prefix` + this name, built directly in the inline representation
+    /// when it fits — no intermediate heap `String` (the preview-transform
+    /// path pays one per wire per pointer move otherwise).
+    pub fn prefixed(&self, prefix: &str) -> Self {
+        let text = self.as_str();
+        let total = prefix.len() + text.len();
+        if total <= WIRE_NAME_INLINE {
+            let mut bytes = [0; WIRE_NAME_INLINE];
+            bytes[..prefix.len()].copy_from_slice(prefix.as_bytes());
+            bytes[prefix.len()..total].copy_from_slice(text.as_bytes());
+            Self::Inline(total as u8, bytes)
+        } else {
+            format!("{prefix}{text}").into()
         }
     }
 }
@@ -1221,6 +1272,8 @@ pub struct WireModel {
     /// Exact decomposed REGION boundary: hidden snap geometry also eligible
     /// for edge clicks. Does not enable surface hits or other snap-only wires.
     pub region_boundary_click: bool,
+    /// The resident straight tangent is exactly the two stored wire points.
+    pub tangent_from_points: bool,
     /// Plugin-owned reference-only source (API v9): the entity is display
     /// geometry the built-in edit paths must not pick — clicks fall through
     /// to the editable entity underneath. Rendering and snapping are
@@ -1249,6 +1302,11 @@ pub struct WireModel {
 }
 
 impl WireModel {
+    pub fn has_text_geometry(&self) -> bool {
+        !self.text_verts.is_empty()
+            || self.stub.as_ref().is_some_and(|stub| stub.prototype.iter().any(Self::has_text_geometry))
+    }
+
     pub fn block_member_handle(&self) -> Option<document::Handle> {
         self.block_member.map(|id| document::Handle::new(id.get()))
     }
@@ -1308,8 +1366,25 @@ impl WireModel {
     pub fn compact_resident_geometry(&mut self) {
         if let Some(geom) = std::sync::Arc::get_mut(&mut self.geom) {
             geom.points_low.compact_planar();
+            if self.point_marker.is_none()
+                && self.stub.is_none()
+                && self.world_width <= 0.0
+                && geom.points.len() == 2
+                && geom.key_vertices.len() == 2
+                && matches!(geom.tangent_geoms.as_slice(), [TangentGeom::Line { p1, p2 }]
+                    if *p1 == geom.points[0] && *p2 == geom.points[1]
+                       && p1.iter().chain(p2).all(|value| value.is_finite()))
+                && geom.extras.as_deref().is_none_or(|extras| {
+                    extras.fill_tris.is_empty()
+                        && extras.pick_tris.is_empty()
+                        && extras.text_verts.is_empty()
+                })
+            {
+                geom.tangent_geoms = Vec::new();
+                self.tangent_from_points = true;
+            }
             if let Some(extras) = geom.extras.as_deref_mut() {
-                if extras.text_verts.capacity() - extras.text_verts.len() >= 6 {
+                if extras.text_verts.capacity() - extras.text_verts.len() >= 4 {
                     extras.text_verts.shrink_to_fit();
                 }
                 if extras.is_empty() {
@@ -1317,6 +1392,23 @@ impl WireModel {
                 }
             }
         }
+    }
+
+    /// Supply the straight tangent to snap queries without keeping a heap record.
+    pub fn implicit_line_tangent(&self) -> Option<TangentGeom> {
+        if self.tangent_from_points && self.tangent_geoms.is_empty() && self.points.len() == 2 {
+            Some(TangentGeom::Line {
+                p1: self.points[0],
+                p2: self.points[1],
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn clear_tangent_geometry(&mut self) {
+        self.tangent_from_points = false;
+        self.tangent_geoms.clear();
     }
 
     pub const WHITE: [f32; 4] = [1.00, 1.00, 1.00, 1.0];
@@ -1378,7 +1470,7 @@ impl WireModel {
     /// is shared; a block placement that moves it copies it on the first write.
     pub fn clone_with_name(&self, name: &str) -> Self {
         Self {
-            name: name.to_string().into(),
+            name: name.into(),
             effective_layer: self.effective_layer.clone(),
             block_member: self.block_member,
             point_marker: self.point_marker.clone(),
@@ -1398,6 +1490,7 @@ impl WireModel {
             display_visible: self.display_visible,
             snap_only: self.snap_only,
             region_boundary_click: self.region_boundary_click,
+            tangent_from_points: self.tangent_from_points,
             reference_only: self.reference_only,
             plot_visible: self.plot_visible,
             fill_is_3d: self.fill_is_3d,
@@ -1476,9 +1569,14 @@ impl WireModel {
     /// Return a clone with every point translated by `delta`.
     pub fn translated(&self, delta: glam::Vec3) -> Self {
         let mut out = self.clone();
-        out.name = format!("preview_{}", self.name).into();
+        out.name = self.name.prefixed("preview_");
         out.color = Self::CYAN;
         out.selected = false;
+        // Identity preview (first MOVE frame): keep the shared geometry
+        // instead of deep-cloning every buffer via geom_mut for a +0 map.
+        if delta == glam::Vec3::ZERO {
+            return out;
+        }
         {
             let geom = out.geom_mut();
             map_points(&mut geom.points, geom.points_low.dense_mut(), |point| {
@@ -1492,11 +1590,12 @@ impl WireModel {
             let (dx, dy, dz) = (delta.x as f64, delta.y as f64, delta.z as f64);
             out.map_text_layout(&|p| [p[0] + dx, p[1] + dy, p[2] + dz], 1.0, 0.0);
         }
-        out.tangent_geoms = self
-            .tangent_geoms
-            .iter()
-            .map(|tg| tg.translated(delta.as_dvec3()))
-            .collect();
+        // Mutate the clone's tangents in place instead of collecting a
+        // fresh Vec and dropping the cloned one.
+        for tg in &mut out.tangent_geoms {
+            let moved = tg.translated(delta.as_dvec3());
+            *tg = moved;
+        }
         out
     }
 
@@ -1505,7 +1604,7 @@ impl WireModel {
     /// Tangent geometry is dropped; a preview is not snapped to.
     pub fn mapped(&self, map: impl Fn(glam::DVec3) -> glam::DVec3) -> Self {
         let mut out = self.clone();
-        out.name = format!("preview_{}", self.name).into();
+        out.name = self.name.prefixed("preview_");
         out.color = Self::CYAN;
         out.selected = false;
         {
@@ -1524,7 +1623,7 @@ impl WireModel {
         // Preview-only clone: searchable export runs are rebuilt from source
         // geometry, never carried on a rubber-band preview.
         out.clear_searchable_text();
-        out.tangent_geoms.clear();
+        out.clear_tangent_geometry();
         out
     }
 
@@ -1538,50 +1637,53 @@ impl WireModel {
 
     /// Return a clone with every point rotated around `center` by `angle_rad`.
     pub fn rotated(&self, center: glam::Vec3, angle_rad: f32) -> Self {
-        self.rotated_about_axis(center, glam::Vec3::Z, angle_rad)
+        self.rotated_about_axis(center.as_dvec3(), glam::DVec3::Z, angle_rad as f64)
     }
 
     /// Return a clone rotated about an arbitrary world-space axis.
-    pub fn rotated_about_axis(&self, center: glam::Vec3, axis: glam::Vec3, angle_rad: f32) -> Self {
-        let rotation = glam::Quat::from_axis_angle(axis.normalize_or_zero(), angle_rad);
+    pub fn rotated_about_axis(
+        &self,
+        center: glam::DVec3,
+        axis: glam::DVec3,
+        angle_rad: f64,
+    ) -> Self {
+        // f64 throughout: a centre rounded to f32 far from the origin
+        // (0.5 unit steps at 6.5e6) tears a small rotated shape apart.
+        let axis = axis.normalize_or(glam::DVec3::Z);
+        let rotation = glam::DQuat::from_axis_angle(axis, angle_rad);
         let (s, c) = angle_rad.sin_cos();
         let mut out = self.clone();
-        out.name = format!("preview_{}", self.name).into();
+        out.name = self.name.prefixed("preview_");
         out.color = Self::CYAN;
         out.selected = false;
-        for p in &mut out.points {
-            let mapped = center + rotation * (glam::Vec3::from_array(*p) - center);
-            *p = mapped.to_array();
-        }
-        for p in out.points_low.dense_mut() {
-            *p = (rotation * glam::Vec3::from_array(*p)).to_array();
+        // Zero-angle preview (first ROTATE frame): skip the geometry
+        // remap (and its geom_mut deep clone); the marker block below
+        // still runs, so marker normalisation is unchanged.
+        if angle_rad != 0.0 {
+            let geom = out.geom_mut();
+            map_points(&mut geom.points, geom.points_low.dense_mut(), |point| {
+                center + rotation * (point - center)
+            });
         }
         if let Some(marker) = &mut out.point_marker {
-            let center = center.as_dvec3();
-            let rotation = glam::DQuat::from_axis_angle(
-                axis.as_dvec3().normalize_or(glam::DVec3::Z),
-                angle_rad as f64,
-            );
             marker.origin = center + rotation * (marker.origin - center);
             marker.normal = (rotation * marker.normal).normalize_or(glam::DVec3::Z);
             marker.axis_x = (rotation * marker.axis_x).normalize_or(glam::DVec3::X);
             marker.axis_y = (rotation * marker.axis_y).normalize_or(glam::DVec3::Y);
         }
-        if !out.text_verts.is_empty() {
-            let center = center.as_dvec3();
-            let axis = axis.as_dvec3().normalize_or_zero();
-            let (s, c) = (s as f64, c as f64);
+        if angle_rad != 0.0 && !out.text_verts.is_empty() {
             out.text_verts = map_text_verts(&self.text_verts, |x, y, z| {
                 let v = glam::DVec3::new(x, y, z) - center;
                 let mapped = center + v * c + axis.cross(v) * s + axis * axis.dot(v) * (1.0 - c);
                 (mapped.x, mapped.y, mapped.z)
             });
         }
-        out.tangent_geoms = self
-            .tangent_geoms
-            .iter()
-            .map(|tg| tg.rotated(center.as_dvec3(), axis.as_dvec3(), angle_rad as f64))
-            .collect();
+        if angle_rad != 0.0 {
+            for tg in &mut out.tangent_geoms {
+                let rotated = tg.rotated(center, axis, angle_rad);
+                *tg = rotated;
+            }
+        }
         out.clear_searchable_text();
         out
     }
@@ -1594,9 +1696,15 @@ impl WireModel {
     /// Uniform preview scaling without rounding a world-space base to f32.
     pub fn scaled_precise(&self, center: glam::DVec3, factor: f64) -> Self {
         let mut out = self.clone();
-        out.name = format!("preview_{}", self.name).into();
+        out.name = self.name.prefixed("preview_");
         out.color = Self::CYAN;
         out.selected = false;
+        // Identity preview (first SCALE frame): keep the shared geometry
+        // (and the exact source bits) instead of deep-cloning for a ×1 map.
+        if factor == 1.0 {
+            out.searchable_text.clear();
+            return out;
+        }
         if let Some(marker) = out.point_marker.as_deref().copied() {
             let normal = marker.normal.normalize_or(glam::DVec3::Z);
             let target_origin = center + (marker.origin - center) * factor;
@@ -1626,11 +1734,10 @@ impl WireModel {
                 (cx + (x - cx) * f, cy + (y - cy) * f, cz + (z - cz) * f)
             });
         }
-        out.tangent_geoms = self
-            .tangent_geoms
-            .iter()
-            .map(|tg| tg.scaled(center, factor))
-            .collect();
+        for tg in &mut out.tangent_geoms {
+            let scaled = tg.scaled(center, factor);
+            *tg = scaled;
+        }
         out.clear_searchable_text();
         out
     }
@@ -1652,7 +1759,7 @@ impl WireModel {
             .cross(working_normal.normalize_or_zero())
             .normalize_or_zero();
         let mut out = self.clone();
-        out.name = format!("preview_{}", self.name).into();
+        out.name = self.name.prefixed("preview_");
         out.color = Self::CYAN;
         out.selected = false;
         if plane_normal.length_squared() < 1e-12 {
@@ -2103,6 +2210,7 @@ impl Default for WireModel {
             display_visible: true,
             snap_only: false,
             region_boundary_click: false,
+            tangent_from_points: false,
             reference_only: false,
             plot_visible: true,
             fill_is_3d: false,

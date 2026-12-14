@@ -274,6 +274,8 @@ pub enum ModalKind {
     PdfImportFile,
     #[cfg(not(target_arch = "wasm32"))]
     DocxDrop,
+    #[cfg(not(target_arch = "wasm32"))]
+    SpreadsheetDrop,
     XrefAttach,
     WriteBlock,
     GeometricTolerance,
@@ -323,6 +325,16 @@ pub enum ModalKind {
     FindReplace,
     /// OVERKILL settings for the selected objects.
     Overkill,
+    /// CONFORMSURFACE: the surface conformance report's settings.
+    ConformSurface,
+    /// CONFORMSTRING: the string conformance report's settings.
+    ConformString,
+    /// CONFORMDRAINAGE: the drainage conformance report's settings.
+    ConformDrainage,
+    /// MCEXPORT: the machine-control export's settings.
+    McExport,
+    /// CONFORMPOINT: the point conformance report's settings.
+    ConformPoint,
     GeometryCleanupSettings,
     AecDropWarning,
     /// A converter would drop part of the drawing on save.
@@ -2318,6 +2330,24 @@ pub enum FileImportMsg {
         u64,
         crate::ui::window::import_dialogs::ReadTicket,
         Result<(std::path::PathBuf, std::sync::Arc<Vec<u8>>), String>,
+    ),
+    #[cfg(not(target_arch = "wasm32"))]
+    SpreadsheetDropTable,
+    #[cfg(not(target_arch = "wasm32"))]
+    SpreadsheetDropEmbed,
+    #[cfg(not(target_arch = "wasm32"))]
+    SpreadsheetTableReady(
+        u64,
+        u64,
+        crate::ui::window::import_dialogs::ReadTicket,
+        Result<crate::ui::window::import_dialogs::SpreadsheetDropTable, String>,
+    ),
+    #[cfg(not(target_arch = "wasm32"))]
+    SpreadsheetEmbedReady(
+        u64,
+        u64,
+        crate::ui::window::import_dialogs::ReadTicket,
+        Result<crate::io::ole_embed::EmbeddedImage, String>,
     ),
     /// ATTOUT text and the picked output file.
     AttOutSave(String, Option<std::path::PathBuf>),

@@ -2809,6 +2809,7 @@ fn hash_preview_wires(wires: &[WireModel], h: &mut impl std::hash::Hasher) {
             }
             marker.viewport_percent.to_bits().hash(h);
         }
+        w.tangent_from_points.hash(h);
         w.tangent_geoms.len().hash(h);
         for geometry in &w.tangent_geoms {
             std::mem::discriminant(geometry).hash(h);
@@ -5601,19 +5602,28 @@ impl Scene {
         let annotation_scale = if inst.paper_sheet {
             1.0
         } else if content_viewport {
-            self.viewport_annotation_multiplier(inst.handle)
+            // viewport_annotation_multiplier's lookup, reusing the handle
+            // resolved above instead of rescanning the scale objects again.
+            annotation_scale_handle
+                .and_then(|handle| match self.session.document.objects.get(&handle) {
+                    Some(document::objects::ObjectType::Scale(scale)) => {
+                        Some(scale.inverse_factor() as f32)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(self.display_settings.annotation_scale)
         } else {
             self.display_settings.annotation_scale
         };
-        let frozen: rustc_hash::FxHashSet<Handle> = if content_viewport {
+        // Frozen layers as a borrowed slice: the signature fold below reads
+        // it directly; the HashSet is built only after a cache miss.
+        let frozen_layers: &[Handle] = if content_viewport {
             match self.session.document.get_entity(inst.handle) {
-                Some(EntityType::Viewport(viewport)) => {
-                    viewport.frozen_layers.iter().copied().collect()
-                }
-                _ => rustc_hash::FxHashSet::default(),
+                Some(EntityType::Viewport(viewport)) => &viewport.frozen_layers,
+                _ => &[],
             }
         } else {
-            rustc_hash::FxHashSet::default()
+            &[]
         };
         let bg = self.current_bg();
         let all_visible = self.annotation_all_visible();
@@ -5668,9 +5678,14 @@ impl Scene {
         for component in bg.into_iter().chain(self.display_settings.selection_color) {
             mix(component.to_bits() as u64);
         }
-        let mut frozen_sig = frozen.len() as u64;
-        for handle in &frozen {
-            frozen_sig ^= handle.value().wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        // Wrapping-add of a bijective mix per handle: duplicates in the
+        // slice add rather than cancel in XOR pairs, and equal-sum handle
+        // sets do not collapse. Same slice hashes alike; a duplicate only
+        // costs a cache miss.
+        let mut frozen_sig = frozen_layers.len() as u64;
+        for handle in frozen_layers {
+            let x = (handle.value() ^ (handle.value() >> 32)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            frozen_sig = frozen_sig.wrapping_add(x ^ (x >> 16));
         }
         mix(frozen_sig);
 
@@ -5699,6 +5714,8 @@ impl Scene {
                 .collect()
         };
         highlighted.sort_unstable_by_key(|(handle, _)| handle.value());
+        // Cache miss: materialize the frozen set the visibility walk needs.
+        let frozen: rustc_hash::FxHashSet<Handle> = frozen_layers.iter().copied().collect();
 
         let empty_selection = rustc_hash::FxHashSet::default();
         // Avoid rescanning every mesh for every highlighted entity. A large
@@ -6553,12 +6570,25 @@ impl Scene {
         // and unchanged while a command preview or grip drag is live.
         let all_wires = other_arc;
         vp_mark("split");
+        // Per-viewport frozen-layer set for a paper content viewport. Content
+        // viewports hide special fills, media, meshes and lights on VP-frozen
+        // layers too, matching the already-filtered resident wire set.
+        // Computed once here and shared with the arena-base build below,
+        // which previously recomputed it identically per frame.
+        let vp_frozen: rustc_hash::FxHashSet<Handle> = if !inst.paper_sheet
+            && inst.tile_idx.is_none()
+            && inst.handle != document::Handle::NULL
+        {
+            self.viewport_hidden_handles(inst.handle)
+        } else {
+            rustc_hash::FxHashSet::default()
+        };
         let arena_base = (!inst.paper_sheet
             && sheet_split.is_none()
             && styled_gen == source_gen
             && !self.is_bounded_model_source(&styled_fill_source)
             && crate::scene::wire_gpu_patch_enabled())
-        .then(|| self.view_arena_base(inst, &all_wires, wire_content_id))
+        .then(|| self.view_arena_base(inst, &all_wires, wire_content_id, &vp_frozen))
         .flatten();
         // A live overlay belongs to one drawing space, but every viewport that
         // displays that space must project the same world-space preview. In a
@@ -6616,11 +6646,22 @@ impl Scene {
         {
             Arc::new(Vec::new())
         } else {
+            // Exact capacity over every source extended below (the previous
+            // estimate counted only three of them, so the Vec regrew).
             let mut v: Vec<WireModel> = Vec::with_capacity(
-                command_preview.len()
+                usize::from(interim_wire.is_some())
+                    + command_preview.len()
                     + self.highlights.constraint_hover_wires.len()
+                    + self.highlights.ducs_face_wires.len()
+                    + self.highlights.part_hover_wires.len()
+                    + self.highlights.picked_face_wires.len()
+                    + self.highlights.cv_net_wires.values().map(Vec::len).sum::<usize>()
                     + cloud_2d_wires.len()
-                    + 1,
+                    + self.previews.temp_graphics.len()
+                    + self.previews.kept_temp_graphics.len()
+                    + self.previews.plugin_overlays.len()
+                    + indicator_wires.len()
+                    + other_scale_wires.len(),
             );
             if let Some(iw) = interim_wire {
                 v.push(iw.clone());
@@ -6646,8 +6687,15 @@ impl Scene {
         };
         // What a command points at goes to the halo mask, the rest is drawn.
         let halo_wires = if preview_wires.iter().any(WireModel::is_halo) {
+            // Partition by move: the Arc above is a fresh local allocation,
+            // so try_unwrap succeeds and no wire is cloned a second time
+            // (the fallback clone only fires if it were ever shared).
+            let owned_wires: Vec<WireModel> = match Arc::try_unwrap(preview_wires) {
+                Ok(wires) => wires,
+                Err(shared) => (*shared).clone(),
+            };
             let (halo, drawn): (Vec<WireModel>, Vec<WireModel>) =
-                preview_wires.iter().cloned().partition(WireModel::is_halo);
+                owned_wires.into_iter().partition(WireModel::is_halo);
             preview_wires = Arc::new(drawn);
             Arc::new(halo)
         } else {
@@ -6672,17 +6720,6 @@ impl Scene {
         };
         vp_mark("preview-hatches");
 
-        // Per-viewport frozen-layer set for a paper content viewport. Content
-        // viewports hide special fills, media, meshes and lights on VP-frozen
-        // layers too, matching the already-filtered resident wire set.
-        let vp_frozen: rustc_hash::FxHashSet<Handle> = if !inst.paper_sheet
-            && inst.tile_idx.is_none()
-            && inst.handle != document::Handle::NULL
-        {
-            self.viewport_hidden_handles(inst.handle)
-        } else {
-            rustc_hash::FxHashSet::default()
-        };
         let lighting_block = if inst.paper_sheet {
             self.current_layout_block_handle()
         } else {
@@ -7944,6 +7981,7 @@ impl Scene {
         inst: &crate::scene::ViewportInstance,
         all_wires: &Arc<Vec<WireModel>>,
         view_content: u64,
+        frozen: &rustc_hash::FxHashSet<Handle>,
     ) -> Option<ArenaBase> {
         // Model tiles already share the complete resident set. Block Editor
         // tiles draw the edited block and must never borrow the model arena.
@@ -7962,9 +8000,8 @@ impl Scene {
             } else {
                 Vec::new()
             };
-            let frozen = self.viewport_hidden_handles(viewport);
             if !frozen.is_empty() || !restyled.is_empty() {
-                frozen_view = Some(self.frozen_view_hidden(&frozen, &restyled)?);
+                frozen_view = Some(self.frozen_view_hidden(frozen, &restyled)?);
             }
         }
         let content_id = gen;

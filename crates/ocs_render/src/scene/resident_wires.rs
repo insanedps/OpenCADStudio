@@ -1517,16 +1517,31 @@ impl Scene {
         // other entity is a group of its own.
         let mut groups: Vec<Vec<(Handle, &EntityType)>> = Vec::new();
         let mut group_of_block: HashMap<&str, usize> = HashMap::default();
-        let mut tess_order: Vec<(Handle, ChangeKind)> = deltas.clone();
-        tess_order.sort_by_key(|(h, _)| {
-            std::cmp::Reverse(
-                layout
-                    .ranges
-                    .get(h)
-                    .or_else(|| layout.vacant.get(h))
-                    .map_or(0, |&(_, len)| len),
-            )
-        });
+        // Decorate once with the run length and the original index, then
+        // sort_unstable: the index tiebreak reproduces the stable sort's
+        // order exactly, without re-probing the range maps per key
+        // extraction or the stable sort's auxiliary buffer.
+        let mut decorated: Vec<(std::cmp::Reverse<usize>, usize, Handle, ChangeKind)> = deltas
+            .iter()
+            .enumerate()
+            .map(|(index, (handle, kind))| {
+                (
+                    std::cmp::Reverse(
+                        layout
+                            .ranges
+                            .get(handle)
+                            .or_else(|| layout.vacant.get(handle))
+                            .map_or(0, |&(_, len)| len),
+                    ),
+                    index,
+                    *handle,
+                    *kind,
+                )
+            })
+            .collect();
+        decorated.sort_unstable_by_key(|entry| (entry.0, entry.1));
+        let tess_order: Vec<(Handle, ChangeKind)> =
+            decorated.into_iter().map(|(_, _, handle, kind)| (handle, kind)).collect();
         for (h, kind) in &tess_order {
             if matches!(kind, ChangeKind::Removed) {
                 continue;
@@ -1636,22 +1651,26 @@ impl Scene {
         // pass before blanking its resident slots. Treating every removal as a
         // face change made deleting an ordinary line rescan/re-upload the whole
         // fill pass on large drawings.
-        let old_face_pass_changed = deltas.iter().any(|(handle, _)| {
-            layout.ranges.get(handle).is_some_and(|&(start, len)| {
-                start + len <= layout.marker_start
-                    && owned[start..start + len]
-                        .iter()
-                        .any(|wire| !wire.fill_tris.is_empty())
-            })
-        });
-        let old_text_pass_changed = deltas.iter().any(|(handle, _)| {
-            layout.ranges.get(handle).is_some_and(|&(start, len)| {
-                start + len <= layout.marker_start
-                    && owned[start..start + len]
-                        .iter()
-                        .any(|wire| !wire.text_verts.is_empty())
-            })
-        });
+        // One pass computing both flags (each is a pure OR over the same
+        // runs): the two-scan version walked every changed run twice on
+        // plain linework, where both stay false.
+        let (mut old_face_pass_changed, mut old_text_pass_changed) = (false, false);
+        for (handle, _) in &deltas {
+            if let Some(&(start, len)) = layout.ranges.get(handle) {
+                if start + len <= layout.marker_start {
+                    for wire in &owned[start..start + len] {
+                        old_face_pass_changed |= !wire.fill_tris.is_empty();
+                        old_text_pass_changed |= wire.has_text_geometry();
+                        if old_face_pass_changed && old_text_pass_changed {
+                            break;
+                        }
+                    }
+                }
+            }
+            if old_face_pass_changed && old_text_pass_changed {
+                break;
+            }
+        }
 
         for (handle, _) in &deltas {
             if let Some(&(start, len)) = layout.ranges.get(handle) {
@@ -2017,7 +2036,7 @@ impl Scene {
         let text_pass_changed = old_text_pass_changed
             || gpu_runs
                 .values()
-                .any(|run| run.iter().any(|wire| !wire.text_verts.is_empty()));
+                .any(|run| run.iter().any(WireModel::has_text_geometry));
 
         let place_done = t_patch.elapsed();
         let arc = Arc::new(reclaim.wires.take().unwrap_or_default());

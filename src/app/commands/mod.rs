@@ -64,6 +64,8 @@ mod layer_variable_tests;
 #[cfg(test)]
 mod list_units_tests;
 #[cfg(test)]
+mod massprop_units_tests;
+#[cfg(test)]
 mod named_selection_reveal_tests;
 #[cfg(test)]
 mod named_selection_unhide_tests;
@@ -105,6 +107,11 @@ mod surface_list;
 mod adjust_network;
 mod point_status;
 mod import_fxl;
+mod conform_surface;
+mod conform_drainage;
+mod conform_string;
+mod mc_export;
+mod conform_point;
 mod import_jobxml;
 mod import_points;
 mod process_linework;
@@ -1769,6 +1776,7 @@ inventory::submit!(crate::command::CommandRegistration {
         "JPGOUT",
         "BMPOUT",
         "TIFOUT",
+        "SVGOUT",
         "EXTERNALREFERENCES",
         "EXTERNALREFERENCESCLOSE",
         "ERSTATE",

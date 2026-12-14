@@ -920,14 +920,44 @@ impl Pipeline {
         let mut run_kind = WireKind::Regular;
         let mut flush = |run: &mut Vec<&WireModel>, kind| {
             if !run.is_empty() {
-                batches.extend(WireGpu::from_run_refs(
-                    device,
-                    queue,
-                    run,
-                    depth_map,
-                    kind == WireKind::MeshEdge,
-                    self.wire_const_bgl.as_ref(),
-                ));
+                // Native path over a contiguous run slice (the common case:
+                // no block wire interleaved) avoids re-collecting refs;
+                // from_run's native path is identical to from_run_refs'
+                // modulo the buffer label. Non-contiguous runs and the
+                // compat path keep the refs upload.
+                let contiguous = run.windows(2).all(|w| {
+                    w[1] as *const WireModel as usize - w[0] as *const WireModel as usize
+                        == std::mem::size_of::<WireModel>()
+                });
+                if self.wire_const_bgl.is_some() && contiguous {
+                    // SAFETY: `run` holds references to consecutive elements
+                    // of `wires` (verified by the contiguity check above:
+                    // each successive pointer differs by exactly one
+                    // WireModel stride), and `wires` outlives this flush
+                    // call, so the run forms a valid &[WireModel] slice.
+                    // It is consumed synchronously by from_run and never
+                    // stored.
+                    let slice: &[WireModel] = unsafe {
+                        std::slice::from_raw_parts(run[0], run.len())
+                    };
+                    batches.extend(WireGpu::from_run(
+                        device,
+                        queue,
+                        slice,
+                        depth_map,
+                        kind == WireKind::MeshEdge,
+                        self.wire_const_bgl.as_ref(),
+                    ));
+                } else {
+                    batches.extend(WireGpu::from_run_refs(
+                        device,
+                        queue,
+                        run,
+                        depth_map,
+                        kind == WireKind::MeshEdge,
+                        self.wire_const_bgl.as_ref(),
+                    ));
+                }
                 run.clear();
             }
         };
@@ -1031,13 +1061,39 @@ impl Pipeline {
             })
             .collect();
 
-        let mut circles: Vec<CircleInstance> = Vec::new();
-        let mut ellipses: Vec<EllipseInstance> = Vec::new();
-        let mut regular: Vec<&'a WireModel> = Vec::new();
-        let mut blocks: Vec<wire_gpu::BlockRef<'a>> = Vec::new();
+        // The per-wire classification is already materialized, so the output
+        // sizes are known exactly: pre-size instead of growing (realloc
+        // copies of 128-144 B instances dominated this on SELECT ALL).
+        // `blocks` may still grow: one wire can emit several block refs.
+        let (circle_total, ellipse_total, regular_total, block_total) =
+            per.iter().fold((0usize, 0usize, 0usize, 0usize), |(c, e, r, b), (wc, we, is_block)| {
+                (
+                    c + wc.as_ref().map_or(0, Vec::len),
+                    e + we.as_ref().map_or(0, Vec::len),
+                    r + usize::from(!*is_block && wc.is_none() && we.is_none()),
+                    b + usize::from(*is_block),
+                )
+            });
+        let mut circles: Vec<CircleInstance> = Vec::with_capacity(circle_total);
+        let mut ellipses: Vec<EllipseInstance> = Vec::with_capacity(ellipse_total);
+        let mut regular: Vec<&'a WireModel> = Vec::with_capacity(regular_total);
+        let mut blocks: Vec<wire_gpu::BlockRef<'a>> = Vec::with_capacity(block_total);
         for (&wire, (wire_circles, wire_ellipses, is_block)) in wires.iter().zip(per) {
             if is_block {
                 wire_gpu::push_block_refs(wire, &mut blocks);
+                let circle_start = circles.len();
+                let ellipse_start = ellipses.len();
+                wire_gpu::push_stub_analytical_instances(wire, depth_map, &mut circles, &mut ellipses);
+                if let Some(color) = color {
+                    for instance in &mut circles[circle_start..] {
+                        instance.color = color;
+                        instance.extra[0] = 0.0;
+                    }
+                    for instance in &mut ellipses[ellipse_start..] {
+                        instance.color = color;
+                        instance.params[3] = 0.0;
+                    }
+                }
                 continue;
             }
             let shaped = wire_circles.is_some() || wire_ellipses.is_some();
@@ -1201,17 +1257,16 @@ impl Pipeline {
                 })
                 .collect()
         };
-        let mut counts = rustc_hash::FxHashMap::<u64, usize>::default();
-        let mut wire_counts = rustc_hash::FxHashMap::<document::Handle, usize>::default();
-        let mut ineligible = rustc_hash::FxHashSet::default();
+        // One map keyed by the parsed handle: (total points, wire count,
+        // ever-ineligible). `counts` and `wire_counts` previously duplicated
+        // the key set with two entries + a set insert per wire.
+        let mut counts = rustc_hash::FxHashMap::<u64, (usize, usize, bool)>::default();
         for (wire, parsed) in wires.iter().zip(&parsed) {
             if let Some((handle, regular)) = *parsed {
-                *counts.entry(handle).or_default() += wire.points.len();
-                let handle = document::Handle::new(handle);
-                *wire_counts.entry(handle).or_default() += 1;
-                if !regular {
-                    ineligible.insert(handle);
-                }
+                let entry = counts.entry(handle).or_default();
+                entry.0 += wire.points.len();
+                entry.1 += 1;
+                entry.2 |= !regular;
             }
         }
         // A large selection (SELECT ALL, a layer's worth) tints every regular
@@ -1219,11 +1274,12 @@ impl Pipeline {
         // CPU took 150 ms for 95k objects. Adjacent objects merge into a few
         // draw ranges. A small selection keeps the per-object threshold.
         const LARGE_SELECTION: usize = 2048;
-        let dense_min_points = if wire_counts.len() > LARGE_SELECTION { 0 } else { MIN_POINTS };
-        wire_counts.retain(|handle, _| {
-            !ineligible.contains(handle)
-                && counts.get(&handle.value()).copied().unwrap_or(0) >= dense_min_points
-        });
+        let dense_min_points = if counts.len() > LARGE_SELECTION { 0 } else { MIN_POINTS };
+        let wire_counts: rustc_hash::FxHashMap<document::Handle, usize> = counts
+            .iter()
+            .filter(|(_, (points, _, ineligible))| !ineligible && *points >= dense_min_points)
+            .map(|(&handle, (_, wire_count, _))| (document::Handle::new(handle), *wire_count))
+            .collect();
         let t_count = phase.map(|t| t.elapsed().as_secs_f64() * 1000.0);
         // A slot drawing another slot's arena tints through that arena.
         let source = match (&self.wire_arena, lent) {
@@ -1256,7 +1312,7 @@ impl Pipeline {
             }
             match parsed.map(|(handle, _)| handle) {
                 Some(handle) if reused.contains(&document::Handle::new(handle)) => {}
-                Some(handle) if counts.get(&handle).copied().unwrap_or(0) >= MIN_POINTS => {
+                Some(handle) if counts.get(&handle).map_or(0, |(points, _, _)| *points) >= MIN_POINTS => {
                     groups.entry(handle).or_default().push(wire);
                 }
                 _ => small.push(wire),
@@ -1390,13 +1446,15 @@ impl Pipeline {
         // small-chunk cache covers those) but must not re-copy every hovered
         // glyph vertex per tick.
         if refresh_hover {
-            let hover_only = hovered.difference(selected).copied().collect();
-            self.upload_selected_wires(
+            // No hover_only set: the inner uploads filter hovered by the
+            // real selected set themselves (as the combined path does).
+            self.upload_selected_wires_inner(
                 device,
                 queue,
                 wires,
                 &empty,
-                &hover_only,
+                hovered,
+                selected,
                 hover_annotation,
                 depth_map,
                 selected_tint,
@@ -1411,12 +1469,13 @@ impl Pipeline {
                 self.text_highlight_gpu = cache.text.clone();
                 self.block_text_highlight_gpu = cache.block_text.clone();
             } else {
-                self.upload_text_highlight(
+                self.upload_text_highlight_inner(
                     device,
                     queue,
                     wires,
                     &empty,
-                    &hover_only,
+                    hovered,
+                    selected,
                     hover_annotation,
                     depth_map,
                     selected_tint,
@@ -1456,6 +1515,37 @@ impl Pipeline {
         selected_tint: Option<[f32; 4]>,
         lent: Option<LentArena<'_>>,
     ) {
+        self.upload_selected_wires_inner(
+            device,
+            queue,
+            wires,
+            selected,
+            hovered,
+            selected,
+            annotation_context_wires,
+            depth_map,
+            selected_tint,
+            lent,
+        )
+    }
+
+    /// `upload_selected_wires` with the hover-exclusion set explicit, so the
+    /// hover-only refresh can pass the real selection as the exclusion set
+    /// instead of materializing `hovered − selected` first.
+    #[allow(clippy::too_many_arguments)]
+    fn upload_selected_wires_inner(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        wires: &[WireModel],
+        selected: &rustc_hash::FxHashSet<document::Handle>,
+        hovered: &rustc_hash::FxHashSet<document::Handle>,
+        hover_exclude: &rustc_hash::FxHashSet<document::Handle>,
+        annotation_context_wires: &[WireModel],
+        depth_map: &rustc_hash::FxHashMap<u64, [f32; 2]>,
+        selected_tint: Option<[f32; 4]>,
+        lent: Option<LentArena<'_>>,
+    ) {
         let perf_started = crate::perf::enabled().then(iced::time::Instant::now);
         if selected.is_empty() && hovered.is_empty() && annotation_context_wires.is_empty() {
             self.gpu_selected_wires = vec![];
@@ -1486,7 +1576,7 @@ impl Pipeline {
                 }
             }
         }
-        for h in hovered.iter().filter(|handle| !selected.contains(handle)) {
+        for h in hovered.iter().filter(|handle| !hover_exclude.contains(handle)) {
             if let Some(idxs) = self.wire_handle_index.get(&h.value()) {
                 for &i in idxs {
                     if let Some(w) = wires.get(i as usize) {
@@ -1640,6 +1730,34 @@ analytic={:.1} regular={:.1} blocks={:.1}",
         depth_map: &rustc_hash::FxHashMap<u64, [f32; 2]>,
         selected_tint: Option<[f32; 4]>,
     ) {
+        self.upload_text_highlight_inner(
+            device,
+            queue,
+            wires,
+            selected,
+            hovered,
+            selected,
+            annotation_context_wires,
+            depth_map,
+            selected_tint,
+        )
+    }
+
+    /// `upload_text_highlight` with the hover-exclusion set explicit (see
+    /// `upload_selected_wires_inner`).
+    #[allow(clippy::too_many_arguments)]
+    fn upload_text_highlight_inner(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        wires: &[WireModel],
+        selected: &rustc_hash::FxHashSet<document::Handle>,
+        hovered: &rustc_hash::FxHashSet<document::Handle>,
+        hover_exclude: &rustc_hash::FxHashSet<document::Handle>,
+        annotation_context_wires: &[WireModel],
+        depth_map: &rustc_hash::FxHashMap<u64, [f32; 2]>,
+        selected_tint: Option<[f32; 4]>,
+    ) {
         let perf_started = crate::perf::enabled().then(iced::time::Instant::now);
         if selected.is_empty() && hovered.is_empty() && annotation_context_wires.is_empty() {
             self.text_highlight_gpu.clear();
@@ -1660,7 +1778,7 @@ analytic={:.1} regular={:.1} blocks={:.1}",
             if let Some(idxs) = index.get(&handle_val) {
                 for &i in idxs {
                     if let Some(w) = wires.get(i as usize) {
-                        if w.render_instance.is_some() {
+                        if w.render_instance.is_some() || w.stub.is_some() {
                             blocks.push(w);
                             continue;
                         }
@@ -1696,7 +1814,7 @@ analytic={:.1} regular={:.1} blocks={:.1}",
                 selected_blocks.extend(blocks);
             }
         }
-        for h in hovered.iter().filter(|handle| !selected.contains(handle)) {
+        for h in hovered.iter().filter(|handle| !hover_exclude.contains(handle)) {
             push(
                 &self.wire_handle_index,
                 h.value(),

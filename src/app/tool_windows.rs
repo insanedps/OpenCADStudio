@@ -271,7 +271,7 @@ impl OpenCADStudio {
         self.traverse_sync_cover();
         let settled = self.settle_tool_windows();
         #[cfg(not(target_arch = "wasm32"))]
-        let settled = if self.present_next_docx_drop() {
+        let settled = if self.present_next_docx_drop() || self.present_next_spreadsheet_drop() {
             Task::batch([settled, self.settle_tool_windows()])
         } else {
             settled
@@ -728,7 +728,10 @@ impl OpenCADStudio {
             let Some(content) = self.modal_content_for(kind, tool.resize) else {
                 continue;
             };
-            let content = content.map(move |msg| Message::ToolWindow(kind, Box::new(msg)));
+            let content = focus_scope(
+                kind,
+                content.map(move |msg| Message::ToolWindow(kind, Box::new(msg))),
+            );
             layers.push(crate::ui::modal::tool_frame(
                 self.modal_title_for(kind),
                 content,
@@ -816,6 +819,17 @@ impl OpenCADStudio {
         }
         Task::none()
     }
+}
+
+/// `content` of dialog `kind` in a container with the dialog's focus id, so
+/// Tab steps through its text fields (see `ui::modal::dialog_focus_step`).
+pub(crate) fn focus_scope<'a>(
+    kind: ModalKind,
+    content: Element<'a, Message>,
+) -> Element<'a, Message> {
+    iced::widget::container(content)
+        .id(crate::ui::modal::dialog_focus_id(kind))
+        .into()
 }
 
 // ── Windows of their own (desktop) ──────────────────────────────────────────
@@ -982,7 +996,25 @@ impl OpenCADStudio {
                 self.dock_drag_cancel()
             }
             Some(Detached::Panel(crate::ui::dock::PanelId::ExternalReferences)) => {
-                self.xref_manager_key(&key).unwrap_or_else(Task::none)
+                let arrow = match key.as_str() {
+                    "ARROWUP" => self.xref_manager_arrow(crate::ui::messages::ArrowKey::Up),
+                    "ARROWDOWN" => self.xref_manager_arrow(crate::ui::messages::ArrowKey::Down),
+                    _ => None,
+                };
+                arrow
+                    .or_else(|| self.xref_manager_key(&key))
+                    .unwrap_or_else(Task::none)
+            }
+            // The Files palette in a window of its own: Up and Down in its
+            // list, as when it is docked.
+            Some(Detached::Panel(crate::ui::dock::PanelId::Files)) => {
+                let direction = match key.as_str() {
+                    "ARROWUP" => crate::ui::messages::ArrowKey::Up,
+                    "ARROWDOWN" => crate::ui::messages::ArrowKey::Down,
+                    _ => return Task::none(),
+                };
+                self.files_palette_arrow(direction)
+                    .unwrap_or_else(Task::none)
             }
             // The Layer manager in a window of its own: its rows' keys, as
             // when it is docked.
@@ -1345,11 +1377,14 @@ impl OpenCADStudio {
                     (window.placement.h - natural.height.ceil() - frame).max(0.0),
                 );
                 let content = self.modal_content_for(kind, extra)?;
-                let body: Element<'_, Message> =
-                    container(content.map(move |msg| Message::ToolWindow(kind, Box::new(msg))))
-                        .padding(if frame > 0.0 { WINDOW_PAD } else { 0.0 })
-                        .center_x(Fill)
-                        .into();
+                let content = focus_scope(
+                    kind,
+                    content.map(move |msg| Message::ToolWindow(kind, Box::new(msg))),
+                );
+                let body: Element<'_, Message> = container(content)
+                    .padding(if frame > 0.0 { WINDOW_PAD } else { 0.0 })
+                    .center_x(Fill)
+                    .into();
                 // The colour picker a dialog opened is drawn over that dialog.
                 match self.colors.color_picker.as_ref() {
                     Some(picker)
@@ -1782,6 +1817,31 @@ fn hide_titlebar_buttons(_id: iced::window::Id) -> Task<Message> {
     Task::none()
 }
 
+/// Whether some screen still shows the top of a window placed at
+/// `placement`: one left on a screen since disconnected opens centred
+/// instead of out of reach (#4863). Elsewhere the window manager keeps a
+/// window on a screen itself.
+#[cfg(target_os = "windows")]
+fn on_a_screen(placement: WindowPlacement) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONULL};
+    let scale = crate::ui::icons::scale_factor();
+    // The title bar's strip, in physical pixels like the placement.
+    let rect = RECT {
+        left: placement.x as i32,
+        top: placement.y as i32,
+        right: (placement.x + placement.w.max(240.0) * scale) as i32,
+        bottom: (placement.y + 32.0 * scale) as i32,
+    };
+    // SAFETY: a plain query with a rectangle on the stack.
+    !unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) }.is_null()
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
+fn on_a_screen(_placement: WindowPlacement) -> bool {
+    true
+}
+
 /// Open a window of its own at `placement` (centred when it has no place).
 #[cfg(not(target_arch = "wasm32"))]
 fn open_window(
@@ -1794,7 +1854,7 @@ fn open_window(
 ) -> (iced::window::Id, Task<Message>) {
     // The main window's scale is the best guess before the window exists;
     // `os_window_scale` puts it right once it knows its own.
-    let position = if placement.x.is_finite() && placement.y.is_finite() {
+    let position = if placement.x.is_finite() && placement.y.is_finite() && on_a_screen(placement) {
         let scale = crate::ui::icons::scale_factor();
         iced::window::Position::Specific(Point::new(placement.x / scale, placement.y / scale))
     } else {

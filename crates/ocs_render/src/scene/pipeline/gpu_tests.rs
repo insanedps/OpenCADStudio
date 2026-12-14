@@ -336,7 +336,7 @@ fn bounded_gpu_uploads_preserve_geometry_and_instancing() {
 
     let vertices = vec![
         bytemuck::Zeroable::zeroed();
-        gpu_budget::max_elements_grouped::<text_gpu::TextVertex>(&device, 6) + 6
+        (gpu_budget::max_elements_grouped::<text_gpu::TextVertex>(&device, 6) / 6 + 1) * 4
     ];
     let text = text_gpu::upload_vertices(&device, &queue, &vertices);
     assert_eq!(text.len(), 2);
@@ -344,7 +344,7 @@ fn bounded_gpu_uploads_preserve_geometry_and_instancing() {
         text.iter()
             .map(|chunk| chunk.vertex_count as usize)
             .sum::<usize>(),
-        vertices.len()
+        vertices.len() / 4 * 6
     );
     assert!(text
         .iter()
@@ -2267,4 +2267,38 @@ fn off_canvas_owners_have_kept_arena_seats_of_their_own() {
         block_on(validation.pop()).is_none(),
         "GPU validation failed"
     );
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn stubbed_block_text_uploads_one_geometry_for_two_placements() {
+    use crate::display::instance_model::{stub_wire, RenderInstance};
+    use std::sync::Arc;
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        .expect("GPU adapter");
+    let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: adapter.limits(),
+        ..Default::default()
+    }))
+    .expect("GPU device");
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+
+    let mut leaf = WireModel::default();
+    leaf.render_instance = Some(Box::new(RenderInstance {
+        source_id: 1,
+        translation: [0.0; 3],
+    }));
+    leaf.text_verts = vec![bytemuck::Zeroable::zeroed(); 4];
+    let source = Arc::new(vec![leaf]);
+    let first = stub_wire(Arc::clone(&source), [0.0, 0.0, 1.0, 1.0], [0.0; 3], 0.0);
+    let second = stub_wire(source, [0.0, 0.0, 1.0, 1.0], [1.0, 2.0, 0.0], 0.0);
+
+    let uploaded = text_gpu::upload_block_vertices(
+        &device, &queue, &[first, second], &Default::default(),
+    );
+    assert_eq!(uploaded.len(), 1);
+    assert_eq!(uploaded[0].draws, [(0..6, 0..2)]);
+    assert!(block_on(validation.pop()).is_none());
 }

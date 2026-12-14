@@ -499,6 +499,53 @@ pub struct UserSettings {
     /// PROCESSLINEWORK: what the lines are written as, last chosen
     /// (`POLYLINES`, `FIGURES` or `FEATURELINES`; `None`: 3D polylines).
     pub linework_output: Option<String>,
+    /// CONFORMSURFACE: the last depth below the design (drawing units)
+    /// and tolerances above and below it (millimetres).
+    pub conform_depth: f64,
+    pub conform_above_mm: f64,
+    pub conform_below_mm: f64,
+    /// CONFORMSTRING: the last depth below the design string and gap
+    /// between runs (drawing units), and tolerances in, out, above and
+    /// below (millimetres).
+    pub conform_string_depth: f64,
+    pub conform_string_gap: f64,
+    pub conform_in_mm: f64,
+    pub conform_out_mm: f64,
+    pub conform_string_above_mm: f64,
+    pub conform_string_below_mm: f64,
+    /// CONFORMDRAINAGE: the last tolerances in plan, above and below
+    /// (millimetres) and grade (%), height of the shots above the invert
+    /// and search distance (drawing units), and the pits' tolerances in
+    /// plan and level (millimetres).
+    pub conform_drainage_plan_mm: f64,
+    pub conform_drainage_above_mm: f64,
+    pub conform_drainage_below_mm: f64,
+    pub conform_drainage_grade: f64,
+    pub conform_drainage_height: f64,
+    pub conform_drainage_search: f64,
+    pub conform_pit_plan_mm: f64,
+    pub conform_pit_level_mm: f64,
+    /// MCEXPORT: the DXF "with string names", the name tag the names go
+    /// under (as the field controllers expect it) and the surfaces'
+    /// triangles in the DXF, and the 12da archives, as last chosen.
+    pub mc_string_names: bool,
+    pub mc_name_tag: String,
+    pub mc_faces: bool,
+    /// `OFF`, `SEPARATE` or `ONE`.
+    pub mc_12da: String,
+    /// CONFORMPOINT: the last pairing (`NEAREST`, `DESC`, `DESCNEAREST`),
+    /// search distance (drawing units, 0 for no limit), whether nearest is
+    /// measured in 3D, plan check (`RADIAL`, `EN`,
+    /// `CHOFF`), plan tolerance, whether the level is checked, and the level
+    /// tolerances above and below (millimetres).
+    pub conform_point_pair: String,
+    pub conform_point_search: f64,
+    pub conform_point_3d: bool,
+    pub conform_point_check: String,
+    pub conform_point_plan_mm: f64,
+    pub conform_point_level: bool,
+    pub conform_point_above_mm: f64,
+    pub conform_point_below_mm: f64,
     /// The file type ATTACH's picker was last left on (1-based).
     pub attach_filter: u32,
     /// SURFACEASSOCIATIVITY: new surfaces stay associative to their sources.
@@ -1109,6 +1156,35 @@ impl Default for UserSettings {
             backup_folder: None,
             linework_table: None,
             linework_output: None,
+            conform_depth: 0.0,
+            conform_above_mm: 15.0,
+            conform_below_mm: 15.0,
+            conform_string_depth: 0.0,
+            conform_string_gap: 15.0,
+            conform_in_mm: 20.0,
+            conform_out_mm: 20.0,
+            conform_string_above_mm: 10.0,
+            conform_string_below_mm: 10.0,
+            conform_drainage_plan_mm: 50.0,
+            conform_drainage_above_mm: 10.0,
+            conform_drainage_below_mm: 10.0,
+            conform_drainage_grade: 0.5,
+            conform_drainage_height: 0.0,
+            conform_drainage_search: 1.0,
+            conform_pit_plan_mm: 50.0,
+            conform_pit_level_mm: 10.0,
+            mc_string_names: false,
+            mc_name_tag: String::new(),
+            mc_faces: true,
+            mc_12da: "SEPARATE".into(),
+            conform_point_pair: "NEAREST".into(),
+            conform_point_search: 0.5,
+            conform_point_3d: false,
+            conform_point_check: "RADIAL".into(),
+            conform_point_plan_mm: 10.0,
+            conform_point_level: true,
+            conform_point_above_mm: 10.0,
+            conform_point_below_mm: 10.0,
             attach_filter: 7,
             surface_associativity: true,
             ucs_ortho: true,

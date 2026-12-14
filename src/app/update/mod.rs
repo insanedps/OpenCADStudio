@@ -307,6 +307,10 @@ impl OpenCADStudio {
         if self.active_modal == Some(DocxDrop) {
             self.dialogs.import_dialogs.docx_drop = None;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.active_modal == Some(SpreadsheetDrop) {
+            self.dialogs.import_dialogs.spreadsheet_drop = None;
+        }
         if self.active_modal == Some(IfccadAlphaWarning) {
             self.pending.pending_ifccad_alpha_save = None;
             self.pending.pending_conversion_save = None;
@@ -859,7 +863,7 @@ impl OpenCADStudio {
                 | Message::ViewCube(ViewCubeMsg::CursorMoved(..))
         );
         // A click in the drawing or typing a command hands the keys back
-        // from the Layer manager's table.
+        // from the Layer manager's table and the panel lists.
         if matches!(
             &msg,
             Message::Viewport(ViewportMsg::LeftPressAt(_))
@@ -873,6 +877,7 @@ impl OpenCADStudio {
                 tab.layers.keys_active = false;
             }
             self.xref_ui.xref_manager.keys_active = false;
+            self.palettes.files_palette.keys_active = false;
         }
         // The attribute editor checks a field as the cursor leaves it.
         if let Some(task) = self.attr_editor_leave_check(&msg) {
@@ -1180,7 +1185,14 @@ impl OpenCADStudio {
         if let Some(task) = self.modal_list_arrow(&msg) {
             return task;
         }
-        if self.active_modal.is_some() {
+        if let Some(kind) = self.active_modal {
+            // Tab and Shift+Tab move between the dialog's text fields; the
+            // key is not swallowed with the other shortcuts below.
+            if let Message::Shortcut(ShortcutMsg::Pressed(key)) = &msg {
+                if matches!(key.as_str(), "TAB" | "SHIFT+TAB") {
+                    return crate::ui::modal::dialog_focus_step(kind, key == "TAB");
+                }
+            }
             #[cfg(not(target_arch = "wasm32"))]
             if self.active_modal == Some(super::ModalKind::DocxDrop)
                 && (matches!(
@@ -1190,6 +1202,16 @@ impl OpenCADStudio {
                     if matches!(key.as_str(), "ENTER" | "RETURN")))
             {
                 return self.choose_docx_drop(true);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.active_modal == Some(super::ModalKind::SpreadsheetDrop)
+                && (matches!(
+                    &msg,
+                    Message::CommandLine(CommandLineMsg::Submit | CommandLineMsg::Finalize)
+                ) || matches!(&msg, Message::Shortcut(ShortcutMsg::Pressed(key))
+                    if matches!(key.as_str(), "ENTER" | "RETURN")))
+            {
+                return self.choose_spreadsheet_drop(false);
             }
             if self.active_modal == Some(super::ModalKind::Unsaved) {
                 let letter = match &msg {
@@ -1349,6 +1371,14 @@ impl OpenCADStudio {
             let down = matches!(direction, crate::app::ArrowKey::Down);
             if self.layer_manager_arrow(down, *extend_selection) {
                 return Task::none();
+            }
+            // After a click in the Files palette's or the External
+            // References list.
+            if let Some(task) = self.files_palette_arrow(*direction) {
+                return task;
+            }
+            if let Some(task) = self.xref_manager_arrow(*direction) {
+                return task;
             }
         }
         // With Dynamic Input on, Down opens the running command's options at
@@ -2137,3 +2167,10 @@ mod shortcut_suggestion_tests;
 mod typed_numbers_tests;
 #[cfg(test)]
 mod typed_row_reads_tests;
+
+#[cfg(test)]
+mod dialog_tab_tests;
+#[cfg(test)]
+mod files_palette_keys_tests;
+#[cfg(test)]
+mod xref_manager_keys_tests;
