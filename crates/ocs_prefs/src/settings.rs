@@ -1103,7 +1103,7 @@ impl Default for UserSettings {
             context_submenus_beside: false,
             input_search_delay_ms: 300,
             autocomplete: true,
-            command_descriptions: true,
+            command_descriptions: false,
             // The quad is opt-in in v1 (see the run of `quad_*` fields); when
             // it is on, every trigger except command-launch ships enabled,
             // and the layout matches the commercial default of 6 columns.
