@@ -136,6 +136,10 @@ pub struct PlotOptions {
     /// group, so SVG consumers can toggle layers dynamically in CSS. PDF
     /// ignores this flag.
     pub layer_attributes: bool,
+    /// PDF: write each drawing layer as an optional-content group, so a
+    /// viewer's layer panel lists the layers and can hide them. Off: the
+    /// PDF has no layers. SVG ignores this flag.
+    pub pdf_layers: bool,
 }
 
 /// End indexes of the first paper/model render group in each flat input list.
@@ -345,6 +349,7 @@ impl Default for PlotOptions {
             text_as_outlines: false,
             non_scaling_stroke: false,
             layer_attributes: false,
+            pdf_layers: true,
         }
     }
 }

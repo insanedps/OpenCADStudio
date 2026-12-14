@@ -3271,6 +3271,9 @@ impl OpenCADStudio {
                     PlotFlag::LayerAttributes if d.to_file && d.file_svg => {
                         d.layer_attributes = !d.layer_attributes;
                     }
+                    PlotFlag::PdfLayers if d.to_file && !(d.file_svg || d.file_dwf || d.file_image) => {
+                        d.pdf_layers = !d.pdf_layers;
+                    }
                     PlotFlag::GeoPdf
                         if (d.to_file || cfg!(target_arch = "wasm32"))
                             && (!(d.file_svg || d.file_dwf || d.file_image)
@@ -4058,6 +4061,7 @@ impl OpenCADStudio {
             text_as_outlines: d.text_as_outlines,
             non_scaling_stroke: d.non_scaling_stroke,
             layer_attributes: d.layer_attributes,
+            pdf_layers: d.pdf_layers,
         }
     }
 

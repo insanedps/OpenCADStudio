@@ -1926,7 +1926,9 @@ fn append_pdf_page(
                 ops.push(Op::EndMarkedContent);
                 item_tag_open = false;
             }
+            // Without layer information every item stays outside a layer run.
             let layer = match &item {
+                _ if !page.options.pdf_layers => None,
                 DrawItem::WireFill(wire) | DrawItem::Wire(wire) | DrawItem::Text(wire) => {
                     crate::output::plot::wire_layer(&wire.wire, entity_layers)
                 }
@@ -4895,6 +4897,33 @@ mod tests {
         assert!(text.contains("FIRST_LAYER"), "{text}");
         assert!(text.contains("SECOND_LAYER"), "{text}");
         assert!(!text.contains("OUTER_INSERT"), "{text}");
+    }
+
+    #[test]
+    fn without_layer_information_the_pdf_has_no_layers() {
+        let layered = |pdf_layers: bool| {
+            let mut wire = WireModel::solid(
+                "126".into(),
+                vec![[10.0, 20.0, 0.0], [30.0, 40.0, 0.0]],
+                WireModel::WHITE,
+                false,
+            );
+            wire.effective_layer = Some(std::sync::Arc::from("PANELS"));
+            let mut page = test_page(vec![PlotWire {
+                wire,
+                draw_depth: 0.0,
+            }]);
+            page.options.pdf_layers = pdf_layers;
+            let bytes = render_pdf_bytes(&[page], None).unwrap();
+            let text = pdf_stream_text(&bytes);
+            let raw = String::from_utf8_lossy(&bytes).into_owned();
+            (
+                text.contains("PANELS") || raw.contains("PANELS"),
+                text.contains("BDC") || raw.contains("/OCProperties"),
+            )
+        };
+        assert_eq!(layered(true), (true, true), "layer information is written by default");
+        assert_eq!(layered(false), (false, false), "switched off, no layer reaches the PDF");
     }
 
     #[test]
